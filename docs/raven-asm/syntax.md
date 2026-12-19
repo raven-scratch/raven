@@ -1,6 +1,6 @@
 # Syntax
 
-The whole grammar fits on one page. raven-asm deliberately has no more than this.
+The complete grammar fits on one page.
 
 ## Lexical rules
 
@@ -35,24 +35,49 @@ target      = "stage" block
 `stage` takes no name (Scratch calls it `Stage`). Everything inside the braces
 belongs to that target.
 
+## Target state
+
+```text
+state       = "state" "{" { IDENT "=" ( NUMBER | STRING | "true" | "false" | "null" ) ";" } "}"
+```
+
+`state` sets the target properties Scratch stores beside its blocks. Omitted
+keys keep Scratch's defaults, so an unchanged target needs no `state` item.
+Stage keys are `tempo`, `videoTransparency`, `videoState`,
+`textToSpeechLanguage`, `volume` and `currentCostume`; sprite keys are
+`visible`, `x`, `y`, `size`, `direction`, `draggable`, `rotationStyle`,
+`volume` and `currentCostume`. A `state` item may appear anywhere in a target
+file and may be split over several items; duplicate keys are rejected.
+
+```rasm
+sprite "Player" {
+    state { visible = true; x = -120; y = 0; direction = 90; rotationStyle = "left-right"; }
+    ...
+}
+```
+
+Scratch **workspace comments** are not represented in raven-asm. Generated
+block, variable and asset IDs are deterministic, not preserved from an
+original project.
+
 ## Declarations
 
 ```text
-costume     = "costume" STRING "=" STRING [ "center" NUMBER NUMBER ] ";"
-sound       = "sound" STRING "=" STRING ";"
+costume     = "costume" STRING "=" STRING [ "center" NUMBER NUMBER ] [ "bitmapResolution" NUMBER ] ";"
+sound       = "sound" STRING "=" STRING [ "format" STRING ] [ "rate" NUMBER ] [ "sampleCount" NUMBER ] ";"
 variable    = [ "global" ] [ "visible" ] "var" IDENT "=" literal ";" [ monitor ]
 list        = [ "global" ] [ "visible" ] "list" IDENT "=" "[" [ literal { "," literal } ] "]" ";" [ monitor ]
 monitor     = { "at" NUMBER NUMBER | "large" | "slider" NUMBER NUMBER | "continuous" | "default" }
 broadcast   = "broadcast" STRING ";"
-procedure   = "proc" IDENT "(" [ params ] ")" [ "warp" ] block
+procedure   = "proc" IDENT "(" [ params ] ")" [ "proccode" STRING ] [ "warp" ] block
 params      = param { "," param }
 param       = IDENT ":" ( "str" | "num" | "bool" )
 literal     = STRING | NUMBER | "true" | "false"
 ```
 
 ```rasm
-costume "costume1" = "assets/costume1.svg" center 32 32;
-sound "beep" = "assets/beep.wav";
+costume "costume1" = "assets/costume1.svg" center 32 32 bitmapResolution 2;
+sound "beep" = "assets/beep.wav" format "" rate 44100 sampleCount 22050;
 var score = 0;
 visible var shown = 0;         // the monitor starts visible
 var speed = 10; at 5 30        // the monitor is placed at (5, 30)
@@ -60,8 +85,15 @@ list trail = ["start", 2];
 global var best = 0;
 global list board = [];
 broadcast "reset";
-proc hop(height: num, loud: bool) warp { … }
+proc hop(height: num, loud: bool) proccode "hop %n" warp { … }
 ```
+
+`bitmapResolution`, `format`, `rate` and `sampleCount` override the metadata
+raven-asm would otherwise derive from the image or WAV header; this is how a
+Scratch project's exact asset records survive a round trip. `proccode` replaces
+the default Scratch label built from the procedure name and parameter types
+(`hop %n %b` above); it is what the runtime uses to match a call to a custom
+block, so the label is part of the project data, not formatting.
 
 `global` decides which target **owns** the variable. Without it a declaration
 belongs to the target whose file declares it: a sprite-local variable, or, in the
@@ -130,17 +162,18 @@ statement.
 | `true` / `false` | `"true"` / `"false"` | For boolean **inputs**, use a boolean reporter instead. |
 | `"#ff8800"` | `"#ff8800"` | Only where a colour is expected. |
 
-## What is *not* in the grammar
+## Forms outside the grammar
 
-raven-asm has no operators, no statement keywords and no expressions beyond the
-list above. These are all compile errors:
+Targeting Scratch blocks directly, raven-asm has no operators, statement
+keywords or other expressions beyond the list above. Examples:
 
 ```rasm
 if (x > 1) { }          // there is no `if` keyword — use control_if(operator_gt(…)) { }
 x = x + 1;              // no assignment — use data_setvariableto("x", operator_add(…));
 let y = 2;              // no `let` — use var, or data_setvariableto
-for i in 0..10 { }      // no `for` — use control_repeat and a counter variable, or control_for_each
+for i in 0..10 { }      // no `for` — use control_repeat and a counter variable
 "score: " + score       // no concatenation — use operator_join
 ```
 
-The [design notes](/raven-asm/design) explain why, and what to write instead.
+The [design notes](/raven-asm/design) describe the mapping and the
+[block reference](/reference/blocks) shows the equivalent blocks.

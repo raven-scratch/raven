@@ -57,18 +57,12 @@ pub enum Command {
         /// Also write dist/project.json for inspection
         #[arg(long)]
         debug: bool,
-        /// Reject blocks vanilla Scratch cannot run (TurboWarp-only blocks)
-        #[arg(long)]
-        strict: bool,
     },
     /// Parse and validate the project without writing anything
     Check {
         /// Path to the manifest
         #[arg(short, long, default_value = MANIFEST_NAME)]
         manifest_path: PathBuf,
-        /// Reject blocks vanilla Scratch cannot run (TurboWarp-only blocks)
-        #[arg(long)]
-        strict: bool,
     },
     /// Remove build output
     Clean {
@@ -102,12 +96,8 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Build {
             manifest_path,
             debug,
-            strict,
-        } => build(&manifest_path, debug, strict),
-        Command::Check {
-            manifest_path,
-            strict,
-        } => check(&manifest_path, strict),
+        } => build(&manifest_path, debug),
+        Command::Check { manifest_path } => check(&manifest_path),
         Command::Clean { manifest_path } => clean(&manifest_path),
         Command::Catalog {
             markdown,
@@ -222,8 +212,8 @@ fn init_project(path: &Path, force: bool) -> Result<()> {
     Ok(())
 }
 
-fn build(manifest_path: &Path, debug: bool, strict: bool) -> Result<()> {
-    let output = compile::build_with_options(manifest_path, compile::BuildOptions { strict })?;
+fn build(manifest_path: &Path, debug: bool) -> Result<()> {
+    let output = compile::build_with_options(manifest_path, compile::BuildOptions::default())?;
     report_warnings(&output.warnings);
 
     std::fs::create_dir_all(&output.output_dir).map_err(|e| {
@@ -277,8 +267,8 @@ fn build(manifest_path: &Path, debug: bool, strict: bool) -> Result<()> {
     Ok(())
 }
 
-fn check(manifest_path: &Path, strict: bool) -> Result<()> {
-    let output = compile::build_with_options(manifest_path, compile::BuildOptions { strict })?;
+fn check(manifest_path: &Path) -> Result<()> {
+    let output = compile::build_with_options(manifest_path, compile::BuildOptions::default())?;
     report_warnings(&output.warnings);
     let blocks: usize = output.project.targets.iter().map(|t| t.blocks.len()).sum();
     println!(

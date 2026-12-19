@@ -139,7 +139,7 @@ pub fn build(options: &Options) -> Result<BuildResult> {
             Err(error) => return Err(translate(error, &marked, &asm_dir)),
         }
     }
-    let build_options = raven_asm::compile::BuildOptions { strict: false };
+    let build_options = raven_asm::compile::BuildOptions::default();
     let build = match raven_asm::compile::build_with_options(&manifest_path, build_options) {
         Ok(build) => build,
         Err(error) => return Err(translate(error, &marked, &asm_dir)),

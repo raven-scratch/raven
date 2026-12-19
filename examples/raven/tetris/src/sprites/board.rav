@@ -24,31 +24,31 @@ sprite "Board" {
     sound "over" = "assets/over.wav";
 
     // Where a cell sits. The field is 10 columns by 20 rows of 16 pixels.
-    fn cell_x(col: num) -> num {
+    fn cell_x(col: num) -> num warp {
         col * 16 - 72
     }
 
-    fn cell_y(row: num) -> num {
+    fn cell_y(row: num) -> num warp {
         152 - row * 16
     }
 
     // The offset inside the 4x4 box of cell `k` of `p` in rotation `r`.
-    fn offset(p: num, r: num, k: num) -> num {
+    fn offset(p: num, r: num, k: num) -> num warp {
         shapes[(p - 1) * 16 + r * 4 + k + 1]
     }
 
-    fn col_of(o: num) -> num {
+    fn col_of(o: num) -> num warp {
         operators::mathop(MathOp::Floor, o / 4)
     }
 
-    fn row_of(o: num) -> num {
+    fn row_of(o: num) -> num warp {
         o % 4
     }
 
     // Whether the piece would fit at this position: inside the walls, above
     // the floor, and over empty cells. Above the top row is allowed, so a
     // piece can spawn with cells off the field.
-    proc fits(p: num, r: num, x: num, y: num) -> bool warp {
+    fn fits(p: num, r: num, x: num, y: num) -> bool warp {
         let ok = 1;
         for k in 0..4 {
             let c = x + col_of(offset(p, r, k));
@@ -67,7 +67,7 @@ sprite "Board" {
     }
 
     // The seven-bag: every piece once before any piece twice.
-    proc refill_bag() warp {
+    fn refill_bag() warp {
         bag.clear();
         for i in 1..8 {
             bag.push(i);
@@ -80,7 +80,7 @@ sprite "Board" {
         }
     }
 
-    proc next_piece() -> num warp {
+    fn next_piece() -> num warp {
         if bag.is_empty() {
             refill_bag();
         }
@@ -91,7 +91,7 @@ sprite "Board" {
 
     // Put the piece into the field, clear what that completed, and bring in the
     // next one. A piece that does not fit at the spawn is the end of the run.
-    proc lock() warp {
+    fn lock() warp {
         for k in 0..4 {
             let c = px + col_of(offset(piece, rot, k));
             let row = py + row_of(offset(piece, rot, k));
@@ -107,7 +107,7 @@ sprite "Board" {
     // Delete every full row, pulling the rows above it down, and score the
     // clear. The scan stays on a row after a shift, because that row has a new
     // occupant.
-    proc clear_lines() warp {
+    fn clear_lines() warp {
         let cleared = 0;
         let row = 19;
         repeat_until row < 0 {
@@ -162,7 +162,7 @@ sprite "Board" {
         }
     }
 
-    proc spawn() warp {
+    fn spawn() warp {
         piece = nextone;
         nextone = next_piece();
         rot = 0;
@@ -171,12 +171,11 @@ sprite "Board" {
         if !fits(piece, rot, px, py) {
             state = 3;
             sound::play("over");
-            console::log(f"game over, {score} points, {lines} lines");
         }
     }
 
     // One row of gravity: fall, or land.
-    proc step_down() warp {
+    fn step_down() warp {
         if fits(piece, rot, px, py + 1) {
             py += 1;
         } else {
@@ -184,7 +183,7 @@ sprite "Board" {
         }
     }
 
-    proc move(dx: num) warp {
+    fn move(dx: num) warp {
         if state == 1 {
             if fits(piece, rot, px + dx, py) {
                 px += dx;
@@ -195,7 +194,7 @@ sprite "Board" {
     }
 
     // Rotate, with a one-cell nudge to either side when the wall is in the way.
-    proc turn() warp {
+    fn turn() warp {
         if state == 1 {
             let next = rot + 1;
             if next > 3 {
@@ -224,7 +223,7 @@ sprite "Board" {
     }
 
     // Space: fall until it lands, then lock. One point a row, as usual.
-    proc hard_drop() warp {
+    fn hard_drop() warp {
         if state == 1 {
             repeat_until !fits(piece, rot, px, py + 1) {
                 py += 1;
@@ -235,7 +234,7 @@ sprite "Board" {
         }
     }
 
-    proc paint(p: num, r: num, x: num, y: num) warp {
+    fn paint(p: num, r: num, x: num, y: num) warp {
         for k in 0..4 {
             let c = x + col_of(offset(p, r, k));
             let row = y + row_of(offset(p, r, k));
@@ -248,7 +247,7 @@ sprite "Board" {
     }
 
     // A value is a costume: `match` picks it, one `if` per arm.
-    proc paint_piece(p: num) warp {
+    fn paint_piece(p: num) warp {
         match p {
             1 => { looks::switch_costume_to("i"); },
             2 => { looks::switch_costume_to("o"); },
@@ -261,7 +260,7 @@ sprite "Board" {
         }
     }
 
-    proc paint_cell(i: num) warp {
+    fn paint_cell(i: num) warp {
         let row = operators::mathop(MathOp::Floor, i / 10);
         let col = i % 10;
         motion::go_to_xy(cell_x(col), cell_y(row));
@@ -271,7 +270,7 @@ sprite "Board" {
 
     // The whole field, the falling piece and the next-piece preview, in one
     // frame, then back to the invisible tile.
-    proc redraw() warp {
+    fn redraw() warp {
         pen::clear();
         for i in 0..200 {
             paint_cell(i);
@@ -284,7 +283,7 @@ sprite "Board" {
         events::broadcast("hud");
     }
 
-    proc new_game() warp {
+    fn new_game() warp {
         board.clear();
         for i in 1..201 {
             board.push(0);
@@ -302,11 +301,10 @@ sprite "Board" {
         py = 0;
         state = 0;
         redraw();
-        console::log("tetris ready — space to start");
     }
 
     /// Leave the menu, or start the next run after one ended.
-    proc start() warp {
+    fn start() warp {
         if state != 0 && state != 3 {
             return;
         }
@@ -315,10 +313,9 @@ sprite "Board" {
         }
         state = 1;
         redraw();
-        console::log("go");
     }
 
-    proc pause() warp {
+    fn pause() warp {
         if state == 1 {
             state = 2;
         } else {

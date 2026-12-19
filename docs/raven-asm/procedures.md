@@ -20,9 +20,7 @@ sprite "Player" {
 
 ## Parameters
 
-**Every parameter carries its type.** There is no default: a parameter without
-one is a compile error, because a type that is implied by absence is a type
-nobody can see.
+Every parameter carries a type. A parameter without a type is a compile error.
 
 ```rasm
 proc hop(height: num, message: str, loud: bool) { }
@@ -36,9 +34,8 @@ proc hop(height: num, message: str, loud: bool) { }
 
 The type selects the *shape of the slot*, which is what a reader sees on the
 canvas: `str` and `num` are the rounded slot, `bool` is the hexagonal one.
-`str` and `num` are separate because Scratch's editor separates them — the
-`proccode` records which — but both are read with the same reporter block,
-because that is the block Scratch provides.
+`str` and `num` are separate because Scratch's editor stores different slot
+types in the `proccode`; both are read with the same reporter block.
 
 The reader is checked against the declaration, so the two can never drift:
 
@@ -129,8 +126,8 @@ slots. The `proccode` (`zigzag %n %n`) is what the runtime uses to match a call
 to its definition, so it is identical on both sides.
 
 Because Scratch resolves calls by `proccode`, two procedures in the same target
-with the same name and the same parameter types would be indistinguishable —
-raven-asm rejects duplicate procedure names in a target for that reason.
+with the same name and parameter types would be indistinguishable. raven-asm
+therefore rejects duplicate procedure names in a target.
 
 ## Sharing procedures between sprites
 

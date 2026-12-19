@@ -1945,14 +1945,14 @@ sprite "Hud" {
     /// the ones it has grown by; the last percentage it showed, so the number
     /// under the bar is only rewritten when it changes; and each side's score of
     /// what it has taken.
-    var ebar: num = 0;
-    var elastp: num = -1;
-    var matw: num = 0;
-    var matb: num = 0;
+    let ebar: num = 0;
+    let elastp: num = -1;
+    let matw: num = 0;
+    let matb: num = 0;
 
     /// The second the clock line currently shows, so that the page can look at
     /// the clock twenty times a second and write only when it has moved.
-    var shown: num = -1;
+    let shown: num = -1;
 
     /// The two inks the text is set in: the plain weight and the bold, which
     /// `penfont` draws from the second face in the table. They were the fills of
@@ -1982,7 +1982,7 @@ sprite "Hud" {
     /// `contains` is how a letter is told from a digit: only a letter has a
     /// capital to reach for, and a punctuation mark asked for `\c5` would find
     /// nothing and leave a hole.
-    proc text_run(s: str, draw: num, x: num, base: num, em: num, pen: num) -> num warp {
+    fn text_run(s: str, draw: num, x: num, base: num, em: num, pen: num) -> num warp {
         let n = operators::length(s);
         let i = 1;
         let at = x;
@@ -2044,7 +2044,7 @@ sprite "Hud" {
     ///
     /// `\c` capitalises the next character, `\C` and `\l` the case of a run,
     /// `\b` and `\n` its weight, and `\x` draws x itself.
-    proc text(s: str, x: num, y: num, size: num) warp {
+    fn text(s: str, x: num, y: num, size: num) warp {
         let n = operators::length(s);
         if size <= 0 || n == 0 { return; }
         if FONT_CAP <= 0 { return; }
@@ -2063,7 +2063,7 @@ sprite "Hud" {
     /// that is longer than the layout expected still reads instead of running
     /// over what is beside it. The run is measured once here and once in `text`,
     /// which is the price of the guarantee.
-    proc text_fit(s: str, x: num, y: num, size: num, maxw: num) warp {
+    fn text_fit(s: str, x: num, y: num, size: num, maxw: num) warp {
         if size <= 0 || maxw <= 0 { return; }
         let em = size * FONT_ROWS / FONT_CAP;
         let wide = text_run(s, 0, 0, 0, em, stroke_width(em));
@@ -2077,7 +2077,7 @@ sprite "Hud" {
     /// has to be set with it on, which is what this does: setting a size is
     /// clamped against the current costume, so the two belong in this order and
     /// as close together as this.
-    proc stamp_at(x: num, y: num, size: num) warp {
+    fn stamp_at(x: num, y: num, size: num) warp {
         looks::set_size_to(size);
         motion::go_to_xy(x, y);
         pen::stamp();
@@ -2087,26 +2087,26 @@ sprite "Hud" {
     /// its label written on it, shrunk if the label is wider than the button.
     /// The costume is switched here rather than by the caller, so a button can
     /// never wear whatever the last label left behind.
-    proc button(x: num, y: num, label: str) warp {
+    fn button(x: num, y: num, label: str) warp {
         looks::switch_costume_to("btn-wide");
         stamp_at(x, y, 52);
         text_fit(label, x, y, 8.2, 92);
     }
 
     /// One of the panel's hairlines.
-    proc rule(y: num) warp {
+    fn rule(y: num) warp {
         looks::switch_costume_to("rule");
         stamp_at(PANEL, y, 100);
     }
 
     /// Who plays a side, the way `board.rav` names it: a target cannot read
     /// another target's procedures, so the four lines are here as well.
-    proc seat_of(s: num) -> num warp {
+    fn seat_of(s: num) -> num warp {
         if s == 0 { return wseat; }
         return bseat;
     }
 
-    proc seat_name(v: num) -> str warp {
+    fn seat_name(v: num) -> str warp {
         if v == 0 { return "YOU"; }
         return f"{elos[v]}";
     }
@@ -2116,7 +2116,7 @@ sprite "Hud" {
     /// turn with the board: the digit of rank 1 is drawn beside whichever end of
     /// the board rank 1 now is, and a file letter always sits under the file it
     /// names.
-    proc coordinates() warp {
+    fn coordinates() warp {
         for i in 0..8 {
             let row = i;
             if flipped == 1 { row = 7 - i; }
@@ -2131,7 +2131,7 @@ sprite "Hud" {
 
     /// What each side has taken, in the values a pawn, a knight, a bishop, a
     /// rook and a queen are worth; a king is never taken.
-    proc material() warp {
+    fn material() warp {
         matw = 0;
         matb = 0;
         let nw = capw.len();
@@ -2160,7 +2160,7 @@ sprite "Hud" {
     /// an icon is 24 units and the pitch it is laid out on falls below that as
     /// the row fills, so a crowded row draws it smaller. Down is the harmless
     /// direction, and the alternative is fifteen costumes per piece per set.
-    proc taken(which: num, y: num) warp {
+    fn taken(which: num, y: num) warp {
         let n = capb.len();
         if which == 0 { n = capw.len(); }
         if n > 0 {
@@ -2185,7 +2185,7 @@ sprite "Hud" {
     /// One player's card: the side, who plays it, and a dot when it is their
     /// turn. `s` is 0 for white and 1 for black, and the top card is whichever
     /// side the board is showing at the top.
-    proc seat_card(y: num, s: num) warp {
+    fn seat_card(y: num, s: num) warp {
         looks::switch_costume_to("seat");
         stamp_at(PANEL, y, 100);
         if turn == s && mode != 0 {
@@ -2203,7 +2203,7 @@ sprite "Hud" {
     /// How the game is going, for white, as a bar: a draw counts for half of
     /// each side, which is what a score is. The track is opaque, so stamping it
     /// again is what erases the fill of the frame before.
-    proc evals() warp {
+    fn evals() warp {
         looks::switch_costume_to("bar-track");
         stamp_at(PANEL, P_EVAL, 100);
         let n = operators::round(eshare * 26);
@@ -2215,7 +2215,7 @@ sprite "Hud" {
         eval_label();
     }
 
-    proc eval_label() warp {
+    fn eval_label() warp {
         let p = operators::round(eshare * 100);
         elastp = p;
         text(f"{p}% WHITE", PANEL, P_EVAL_T,8.2);
@@ -2224,7 +2224,7 @@ sprite "Hud" {
     /// A frame of the bar. Nothing is stamped at all while the share rounds to
     /// the same number of cells, and when it grows the new cells go on top of
     /// the old ones; only a shrinking share has to be erased first.
-    proc eval_tick() warp {
+    fn eval_tick() warp {
         let n = operators::round(eshare * 26);
         if n < 0 { n = 0; }
         if n > 26 { n = 26; }
@@ -2250,7 +2250,7 @@ sprite "Hud" {
     }
 
     /// The last six moves, two plies to a line, and how long the game has run.
-    proc moves() warp {
+    fn moves() warp {
         let n = log.len();
         let start = n - 12;
         if start < 0 { start = 0; }
@@ -2267,14 +2267,14 @@ sprite "Hud" {
         }
     }
 
-    proc clock_text() -> str warp {
+    fn clock_text() -> str warp {
         let m = floor(secs / 60);
         let s = secs % 60;
         if s < 10 { return f"{m}:0{s}"; }
         return f"{m}:{s}";
     }
 
-    proc clock_line() warp {
+    fn clock_line() warp {
         shown = secs;
         text(f"MOVE {floor(log.len() / 2) + 1}   {clock_text()}", PANEL, P_CLOCK,8);
     }
@@ -2282,7 +2282,7 @@ sprite "Hud" {
     /// The three buttons at the foot of the panel: a new game, turning the board
     /// round, and the way back to the menu — which is a button and not, as it
     /// was, a press anywhere on the board at the end of a game.
-    proc buttons() warp {
+    fn buttons() warp {
         looks::switch_costume_to("btn");
         stamp_at(NEW_X, P_BTN, BTN_SIZE);
         stamp_at(FLIP_X, P_BTN, BTN_SIZE);
@@ -2294,7 +2294,7 @@ sprite "Hud" {
         text_fit("MENU", MENU_X, P_BTN, 8.2, BTN_W);
     }
 
-    proc result() -> str warp {
+    fn result() -> str warp {
         if winner == -1 { return "DRAW"; }
         if wseat == 0 && bseat == 0 {
             if winner == 0 { return "WHITE WINS"; }
@@ -2308,7 +2308,7 @@ sprite "Hud" {
         return "BLACK WINS";
     }
 
-    proc reason_text() -> str warp {
+    fn reason_text() -> str warp {
         if reason == 1 {
             if winner == 0 { return "BLACK IS CHECKMATED"; }
             return "WHITE IS CHECKMATED";
@@ -2321,7 +2321,7 @@ sprite "Hud" {
     /// Everything the game state is: two player cards with what they have taken
     /// between them, the evaluation, the last moves, whose move it is, and how
     /// long the game has run.
-    proc panel() warp {
+    fn panel() warp {
         looks::switch_costume_to("frame");
         stamp_at(BOARD_CX, 0, 100);
         looks::switch_costume_to("panel");
@@ -2349,7 +2349,7 @@ sprite "Hud" {
     ///
     /// All ten cells are stamped before any name: a name is a run of glyph
     /// costumes, and a cell stamped after one would be stamped as a glyph.
-    proc menu_row(cy: num, s: num) warp {
+    fn menu_row(cy: num, s: num) warp {
         looks::switch_costume_to("menu-seat");
         stamp_at(0, cy, 100);
         if s == 0 {
@@ -2379,7 +2379,7 @@ sprite "Hud" {
         }
     }
 
-    proc menu() warp {
+    fn menu() warp {
         text("CHESS", 0, M_TITLE,29.6);
         text("PLAY THE MAIA NETWORKS", 0, M_SUB,7.1);
         menu_row(M_CARD_A, 0);
@@ -2390,7 +2390,7 @@ sprite "Hud" {
     }
 
     /// One square of a palette, light or dark.
-    proc pal(i: num, lit: num) warp {
+    fn pal(i: num, lit: num) warp {
         let k = i * 2 + lit;
         match k {
             0 => { looks::switch_costume_to("bs0l"); },
@@ -2405,7 +2405,7 @@ sprite "Hud" {
     }
 
     /// A board palette, as the two squares it is: small, on its button.
-    proc swatch(i: num, x: num, y: num) warp {
+    fn swatch(i: num, x: num, y: num) warp {
         pal(i, 1);
         stamp_at(x - 8, y, 48);
         pal(i, 0);
@@ -2419,7 +2419,7 @@ sprite "Hud" {
     /// preview: the page shows all thirty-nine sets rather than naming one. The
     /// name under the grid is the selected set's, and it sits below the last row
     /// rather than on it.
-    proc settings() warp {
+    fn settings() warp {
         text("SETTINGS", 0, S_TITLE_Y,14.3);
         if SET_N > 1 {
             text("PIECE SET", 0, S_SUB_Y,7.1);
@@ -2461,7 +2461,7 @@ sprite "Hud" {
         button(M_BACK_X, M_BACK_Y, "BACK");
     }
 
-    proc over() warp {
+    fn over() warp {
         looks::switch_costume_to("veil");
         stamp_at(0, 0, 100);
         text(result(), BOARD_CX, 40,17.2);

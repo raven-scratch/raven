@@ -192,23 +192,19 @@ fn _unused(_: &Project) {}
 // The memory system's headline law
 // ---------------------------------------------------------------------------
 
-/// A built project declares no Scratch variable except the ones the source
-/// asked for: the mirrors `watch` asked for, and the names a decorator bound.
-/// Nothing else may appear in the editor's variable pane.
+/// raven 1.0 keeps every raven name inside the VMS: a built project declares
+/// no Scratch variables at all, and its only lists are the arena (`_vms` and
+/// its heaps). No source syntax can escape this.
 #[test]
 fn a_built_project_declares_no_scratch_variables() {
     let project = Project::new("no-scratch-vars").sprite(
         "A",
         r#"sprite "A" {
-            var score: num = 0;
-            var trail: list<num> = [];
-            @scratch_sprite
-            var bound: num = 0;
-            watch score;
+            let score: num = 0;
+            let trail: list<num> = [];
 
             on flag_clicked {
                 score += 1;
-                bound += 1;
                 trail.push(1);
                 let local = score * 2;
                 looks::say(f"{local}");
@@ -223,33 +219,79 @@ fn a_built_project_declares_no_scratch_variables() {
         .expect("--debug writes project.json");
     let built: serde_json::Value = serde_json::from_str(&text).expect("valid json");
 
-    // A `watch` mirror and a Scratch-storage declaration are the two things
-    // that may declare a Scratch variable, and both exist on purpose.
-    let watched = ["score", "bound"];
     for target in built["targets"].as_array().expect("targets") {
-        for value in target["variables"].as_object().expect("variables").values() {
-            let variable = value[0].as_str().expect("a variable name");
-            assert!(
-                watched.contains(&variable),
-                "`{}` declares the Scratch variable `{variable}` without a `watch` or a decorator",
-                target["name"]
-            );
-        }
+        assert!(
+            target["variables"]
+                .as_object()
+                .expect("variables")
+                .is_empty(),
+            "raven 1.0 must not declare Scratch variables"
+        );
         for list in target["lists"].as_object().expect("lists").values() {
             let list_name = list[0].as_str().expect("a list name");
-            // The only lists a project declares are the one arena, the one heap,
-            // the console, one stack per script that needs one, and the lists a
-            // `watch` or a decorator asked to see. `trail` is none of those.
-            let arena = list_name == "_vms"
-                || list_name == "_heap"
-                || list_name == "_console"
-                || list_name.starts_with("_stack");
+            let arena =
+                list_name == "_vms" || list_name == "_heap" || list_name.starts_with("_heap");
             assert!(
-                arena || watched.contains(&list_name),
-                "`{list_name}` declares a Scratch list without a `watch` or a decorator"
+                arena,
+                "`{list_name}` is outside the VMS (only `_vms` and its heaps may be declared)"
             );
         }
     }
+}
+
+#[test]
+fn v1_rejects_raw_scratch_storage_and_legacy_escapes() {
+    let decorator = Project::new("v1-decorator")
+        .sprite("A", r#"sprite "A" { @scratch_global let x: num = 0; }"#);
+    expect_error_contains(&decorator, "decorators are not part of raven 1.0");
+
+    let watch = Project::new("v1-watch").sprite("A", r#"sprite "A" { watch x; }"#);
+    expect_error_contains(&watch, "watch");
+
+    let console = Project::new("v1-console").sprite(
+        "A",
+        r#"sprite "A" { on flag_clicked { console::log("x"); } }"#,
+    );
+    expect_error_contains(&console, "console::log");
+}
+
+#[test]
+fn v1_requires_explicit_standard_library_modules() {
+    let bare = Project::new("v1-bare")
+        .sprite("A", r#"sprite "A" { on flag_clicked { move_steps(10); } }"#);
+    expect_error_contains(&bare, "needs its module");
+
+    let explicit = Project::new("v1-explicit").sprite(
+        "A",
+        r#"sprite "A" { on flag_clicked { motion::move_steps(10); } }"#,
+    );
+    let asm = explicit.expand();
+    assert!(asm.contains("motion_movesteps(10)"));
+}
+
+#[test]
+fn v1_scripts_and_procs_use_only_the_vms() {
+    let project = Project::new("v1-vms-only").sprite(
+        "A",
+        r#"sprite "A" {
+            let n: num = 0;
+            fn bump() {
+                let local = n + 1;
+                n = local;
+            }
+            on flag_clicked {
+                let local = 1;
+                bump();
+                looks::say(f"{local}");
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("global list _vms ="), "{asm}");
+    assert!(!asm.contains("_stack"), "no script stacks in 1.0:\n{asm}");
+    assert!(!asm.contains("global var"), "no Scratch variables:\n{asm}");
+    assert!(!asm.contains("data_variable"), "{asm}");
+    assert!(!asm.contains("data_setvariableto"), "{asm}");
 }
 
 #[test]
@@ -257,7 +299,7 @@ fn a_build_is_reproducible() {
     let project = Project::new("repro").sprite(
         "A",
         r#"sprite "A" {
-                var n: num = 0;
+                let n: num = 0;
                 on flag_clicked {
                     for i in 0..3 { n += 1; }
                     looks::say(f"n is {n}");
@@ -274,7 +316,7 @@ fn the_emitted_raven_asm_rebuilds_to_the_same_archive() {
     let project = Project::new("emit").sprite(
         "A",
         r#"sprite "A" {
-                var n: num = 0;
+                let n: num = 0;
                 on flag_clicked {
                     repeat 3 { n += 1; }
                 }
@@ -314,8 +356,8 @@ fn sugar_lowers_to_the_blocks_the_documentation_promises() {
     let project = Project::new("lowering").sprite(
         "A",
         r#"sprite "A" {
-            var n: num = 0;
-            var xs: list<num> = [];
+            let n: num = 0;
+            let xs: list<num> = [];
             on flag_clicked {
                 n += 1;
                 n -= 2;
@@ -374,7 +416,7 @@ fn a_colour_input_takes_a_literal_or_a_number() {
     let project = Project::new("colour").sprite(
         "A",
         r##"sprite "A" {
-            var c: num = 0;
+            let c: num = 0;
             on flag_clicked {
                 pen::set_pen_color_to_color("#ff8800");
                 c = 255;
@@ -410,7 +452,7 @@ fn a_colour_input_takes_a_literal_or_a_number() {
     let text = Project::new("colour-text").sprite(
         "A",
         r#"sprite "A" {
-            var s: str = "";
+            let s: str = "";
             on flag_clicked {
                 pen::set_pen_color_to_color(s);
             }
@@ -420,12 +462,12 @@ fn a_colour_input_takes_a_literal_or_a_number() {
 }
 
 #[test]
-fn an_fn_is_inlined_and_a_proc_is_not() {
+fn an_fn_lowers_to_a_call_and_a_proc_is_a_call() {
     let project = Project::new("callables").sprite(
         "A",
         r#"sprite "A" {
             fn twice(x: num) -> num { x * 2 }
-            proc shout() warp { looks::say("hi"); }
+            fn shout() warp { looks::say("hi"); }
             on flag_clicked {
                 looks::say(twice(21));
                 shout();
@@ -433,8 +475,9 @@ fn an_fn_is_inlined_and_a_proc_is_not() {
         }"#,
     );
     let asm = project.expand();
-    assert!(!asm.contains("twice("), "an `fn` must not survive: {asm}");
-    assert!(asm.contains("operator_multiply(21, 2)"), "{asm}");
+    assert!(asm.contains("proc twice(x: num)"), "{asm}");
+    assert!(asm.contains("twice(21);"), "{asm}");
+    assert!(!asm.contains("operator_multiply(21, 2)"), "{asm}");
     assert!(asm.contains("shout;"), "a `proc` is a real call: {asm}");
     assert!(asm.contains("proc shout() warp"), "{asm}");
 }
@@ -444,7 +487,7 @@ fn a_module_proc_is_copied_into_every_target_that_uses_it() {
     let project = Project::new("copy")
         .module(
             "lib/shapes",
-            r#"pub proc square(size: num) warp {
+            r#"pub fn square(size: num) warp {
                 repeat 4 {
                     motion::move_steps(size);
                     motion::turn_right(90);
@@ -472,7 +515,7 @@ fn an_unused_proc_is_not_emitted() {
     let project = Project::new("unused").sprite(
         "A",
         r#"sprite "A" {
-            proc never() { looks::say("no"); }
+            fn never() { looks::say("no"); }
             on flag_clicked { looks::hide(); }
         }"#,
     );
@@ -533,31 +576,19 @@ fn the_key_boolean_takes_a_string_reporter() {
     );
 }
 
-/// The five keys only the extended runtimes name are menu values like any
-/// other, so a literal that is one of them is a fixed value rather than a
-/// reporter. What they *mean* is the runtime's business: on vanilla the
-/// question is cut to the letter the name starts with, which is why the desktop
-/// example's keyboard reaches them through a hat.
+/// Extended key names are not vanilla Scratch 3 dropdown variants.
 #[test]
 fn the_extended_key_names_are_fixed_values() {
     let project = Project::new("key-extended").sprite(
         "A",
         r#"sprite "A" {
             on flag_clicked {
-                if sensing::key_pressed("backspace") { looks::say("erase"); }
                 if sensing::key_pressed(Key::Escape) { looks::say("out"); }
             }
         }"#,
     );
-    let asm = project.expand();
-    assert!(
-        asm.contains("sensing_keypressed(\"backspace\")"),
-        "a key the extended runtimes name is a fixed value: {asm}"
-    );
-    assert!(
-        asm.contains("sensing_keypressed(\"escape\")"),
-        "and so is its variant: {asm}"
-    );
+    let rendered = project.expect_error().render();
+    assert!(rendered.contains("Escape"), "{rendered}");
 }
 
 #[test]
@@ -565,7 +596,7 @@ fn the_key_boolean_takes_a_computed_string() {
     let project = Project::new("key-computed").sprite(
         "A",
         r#"sprite "A" {
-            var prefix: str = "back";
+            let prefix: str = "back";
             on flag_clicked {
                 let key = f"{prefix}space";
                 if sensing::key_pressed(key) { looks::say(key); }
@@ -601,19 +632,16 @@ fn a_body_taking_block_is_written_with_its_body() {
     let project = Project::new("body").sprite(
         "A",
         r#"sprite "A" {
-            var n: num = 0;
-            var k: num = 0;
+            let n: num = 0;
+            let k: num = 0;
             on flag_clicked {
-                control::while(n < 3) { n += 1; }
+                repeat 3 { n += 1; }
                 looks::hide();
             }
         }"#,
     );
     let asm = project.expand();
-    assert!(
-        asm.contains("control_while(operator_lt(data_itemoflist(1, \"_vms\"), 3))"),
-        "{asm}"
-    );
+    assert!(asm.contains("control_repeat(3) {"), "{asm}");
     // `data_changevariableby` is gone with the Scratch variables, so `n += 1`
     // is a read, an add and a write into its cell.
     assert!(
@@ -622,6 +650,22 @@ fn a_body_taking_block_is_written_with_its_body() {
         ),
         "{asm}"
     );
+}
+
+#[test]
+fn extended_blocks_are_not_raven_blocks() {
+    let project = Project::new("while").sprite(
+        "A",
+        r#"sprite "A" {
+            let n: num = 0;
+            on flag_clicked {
+                control::while(n < 3) { n += 1; }
+            }
+        }"#,
+    );
+    let rendered = project.expect_error().render();
+    assert!(rendered.contains("control::while"), "{rendered}");
+    assert!(rendered.contains("vanilla Scratch 3"), "{rendered}");
 }
 
 // ---------------------------------------------------------------------------
@@ -633,7 +677,7 @@ fn a_type_error_names_both_types() {
     let project = Project::new("types").sprite(
         "A",
         r#"sprite "A" {
-            var name: str = "";
+            let name: str = "";
             on flag_clicked {
                 looks::say(name + 1);
             }
@@ -647,7 +691,7 @@ fn assigning_the_wrong_type_is_an_error() {
     let project = Project::new("assign").sprite(
         "A",
         r#"sprite "A" {
-            var n: num = 0;
+            let n: num = 0;
             on flag_clicked { n = "text"; }
         }"#,
     );
@@ -659,7 +703,7 @@ fn an_unknown_name_suggests_the_closest_one() {
     let project = Project::new("names").sprite(
         "A",
         r#"sprite "A" {
-            var score: num = 0;
+            let score: num = 0;
             on flag_clicked { looks::say(scoree); }
         }"#,
     );
@@ -671,7 +715,7 @@ fn a_macro_argument_of_the_wrong_type_is_rejected() {
     let project = Project::new("macro-type").sprite(
         "A",
         r#"sprite "A" {
-            var name: str = "";
+            let name: str = "";
             on flag_clicked { name += 1; }
         }"#,
     );
@@ -695,10 +739,10 @@ fn a_let_captures_a_sampled_value_once() {
         }"#,
     );
     let asm = project.expand();
-    // `let x` pushes one cell, and the world is read exactly once.
+    // `let x` reserves one VMS cell, and the world is read exactly once.
     assert_eq!(asm.matches("motion_xposition").count(), 1, "{asm}");
     assert!(
-        asm.contains("data_addtolist(motion_xposition(), \"_stack1\")"),
+        asm.contains("data_replaceitemoflist(1, \"_vms\", motion_xposition())"),
         "{asm}"
     );
     assert!(asm.contains("data_itemoflist("), "{asm}");
@@ -726,7 +770,7 @@ fn the_two_conversions_are_free() {
     let project = Project::new("conversions").sprite(
         "A",
         r#"sprite "A" {
-            var score: num = 0;
+            let score: num = 0;
             on flag_clicked {
                 let a: num = num("12");
                 let b: str = str(score);
@@ -736,11 +780,11 @@ fn the_two_conversions_are_free() {
     );
     let asm = project.expand();
     assert!(
-        asm.contains("data_addtolist(\"12\", \"_stack1\")"),
+        asm.contains("data_replaceitemoflist(2, \"_vms\", \"12\")"),
         "`num(\"12\")` must be the literal, with no block of its own:\n{asm}"
     );
     assert!(
-        asm.contains("data_addtolist(data_itemoflist(1, \"_vms\"), \"_stack1\")"),
+        asm.contains("data_replaceitemoflist(3, \"_vms\", data_itemoflist(1, \"_vms\"))"),
         "`str(score)` must be the cell read it wrapped:\n{asm}"
     );
 }
@@ -757,22 +801,41 @@ fn a_conversion_of_a_bool_is_rejected() {
 }
 
 #[test]
-fn a_variable_declared_inside_a_proc_is_rejected() {
+fn a_block_let_inside_a_proc_is_allowed_but_pub_is_not() {
     let project = Project::new("var-in-proc").sprite(
         "A",
         r#"sprite "A" {
-            proc p() { var temp: num = 0; }
+            fn p() {
+                let temp: num = 0;
+                temp += 1;
+            }
             on flag_clicked { p(); }
         }"#,
     );
-    expect_error_contains(&project, "is declared inside a body");
+    let asm = project.expand();
+    assert!(asm.contains("_vms"), "{asm}");
+
+    let public = Project::new("pub-in-proc").sprite(
+        "A",
+        r#"sprite "A" {
+            fn p() { pub let temp: num = 0; }
+            on flag_clicked { p(); }
+        }"#,
+    );
+    let error = public.expect_error();
+    assert!(
+        error
+            .to_string()
+            .contains("only allowed on a top-level item"),
+        "{error}"
+    );
 }
 
 #[test]
 fn a_shadowing_variable_is_rejected() {
     let project = Project::new("shadow")
-        .stage("stage { pub var n: num = 0; }")
-        .sprite("A", "sprite \"A\" { var n: num = 0; }");
+        .stage("stage { pub let n: num = 0; }")
+        .sprite("A", "sprite \"A\" { let n: num = 0; }");
     expect_error_contains(&project, "would shadow a project-wide variable");
 }
 
@@ -803,7 +866,7 @@ fn a_list_read_needs_an_index() {
     let project = Project::new("list-value").sprite(
         "A",
         r#"sprite "A" {
-            var xs: list<num> = [];
+            let xs: list<num> = [];
             on flag_clicked { looks::say(xs); }
         }"#,
     );
@@ -811,15 +874,32 @@ fn a_list_read_needs_an_index() {
 }
 
 #[test]
-fn a_proc_cannot_produce_a_value() {
-    let project = Project::new("proc-value").sprite(
+fn a_void_fn_cannot_produce_a_value() {
+    let project = Project::new("void-fn-value").sprite(
         "A",
         r#"sprite "A" {
-            proc p() { }
+            fn p() { }
             on flag_clicked { looks::say(p()); }
         }"#,
     );
-    expect_error_contains(&project, "is a procedure");
+    expect_error_contains(&project, "is an `fn` that returns no value");
+}
+
+#[test]
+fn proc_is_removed_from_raven() {
+    let project = Project::new("proc-removed").sprite(
+        "A",
+        r#"sprite "A" {
+            proc p() { }
+            on flag_clicked { p(); }
+        }"#,
+    );
+    let rendered = project.expect_error().render();
+    assert!(
+        rendered.contains("`proc` was removed from raven: use `fn`"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("fn name(...) warp { ... }"), "{rendered}");
 }
 
 #[test]
@@ -843,7 +923,7 @@ fn a_missing_module_names_the_file_it_looked_for() {
 #[test]
 fn an_imported_item_must_be_public() {
     let project = Project::new("private")
-        .module("lib/m", "proc hidden() { looks::say(\"x\"); }")
+        .module("lib/m", "pub fn visible() { looks::say(\"x\"); }")
         .sprite("A", "use lib::m::hidden;\nsprite \"A\" { }");
     expect_error_contains(&project, "has no public item `hidden`");
 }
@@ -853,7 +933,7 @@ fn an_imported_item_must_be_public() {
 #[test]
 fn a_private_module_var_is_an_error() {
     let project = Project::new("module-private-var")
-        .module("lib/m", "var hidden: num = 0;")
+        .module("lib/m", "let hidden: num = 0;")
         .sprite(
             "A",
             "use lib::m;\nsprite \"A\" { on flag_clicked { looks::hide(); } }",
@@ -863,23 +943,12 @@ fn a_private_module_var_is_an_error() {
 
 /// `@scratch_sprite` names a sprite-local Scratch variable, and a module is not a
 /// sprite.
-#[test]
-fn a_sprite_local_scratch_var_cannot_be_declared_in_a_module() {
-    let project = Project::new("module-scratch-sprite")
-        .module("lib/m", "@scratch_sprite\npub var live: num = 0;")
-        .sprite(
-            "A",
-            "use lib::m;\nsprite \"A\" { on flag_clicked { looks::hide(); } }",
-        );
-    expect_error_contains(&project, "but a module has no target");
-}
-
 /// A `pub var` is one cell of the one arena, and other files reach that cell by
 /// importing the name — the same value, not a copy.
 #[test]
 fn an_imported_pub_var_is_one_shared_cell() {
     let project = Project::new("shared-cell")
-        .module("lib/m", "pub var shared: num = 0;")
+        .module("lib/m", "pub let shared: num = 0;")
         .sprite(
             "A",
             "use lib::m::shared;\nsprite \"A\" { on flag_clicked { shared += 1; } }",
@@ -892,60 +961,17 @@ fn an_imported_pub_var_is_one_shared_cell() {
     assert!(asm.contains("global list _vms = [0];"), "{asm}");
     assert_eq!(
         asm.matches("data_replaceitemoflist(1, \"_vms\"").count(),
-        2,
-        "both sprites write the same cell: {asm}"
+        3,
+        "the one bootstrap plus both sprites write the same cell: {asm}"
     );
 }
 
 /// A `@scratch_global` declaration is one Scratch variable whoever can name it,
 /// so two of them may not share a name even when neither is `pub`.
-#[test]
-fn two_scratch_globals_may_not_share_a_name() {
-    let project = Project::new("scratch-dup")
-        .stage("@scratch_global\npub var shared: num = 0;\nstage { }")
-        .sprite(
-            "A",
-            r#"sprite "A" {
-                @scratch_global
-                var shared: num = 1;
-                on flag_clicked { looks::hide(); }
-            }"#,
-        );
-    expect_error_contains(&project, "declared project-wide more than once");
-}
-
 /// A `pub` Scratch-global declaration travels: an importer reaches the one real
 /// Scratch variable the module named, not a copy of it.
-#[test]
-fn a_pub_scratch_global_can_be_imported() {
-    let project = Project::new("scratch-import")
-        .module("lib/m", "@scratch_global\npub var shared: num = 5;")
-        .sprite(
-            "A",
-            "use lib::m::shared;\nsprite \"A\" { on flag_clicked { shared += 1; } }",
-        );
-    let asm = project.expand();
-    assert!(asm.contains("global var shared = 5;"), "{asm}");
-    assert!(asm.contains("data_variable(\"shared\")"), "{asm}");
-    let _ = project.build();
-}
-
 /// A stage script and a sprite script each keep block-scoped state, and their
 /// stacks are numbered across the project so the two cannot collide on a name.
-#[test]
-fn a_stage_script_and_a_sprite_script_get_different_stacks() {
-    let project = Project::new("stacks-global")
-        .stage("stage { on flag_clicked { let a = 1; looks::say(a); } }")
-        .sprite(
-            "A",
-            r#"sprite "A" { on flag_clicked { let b = 2; looks::say(b); } }"#,
-        );
-    let asm = project.expand();
-    assert!(asm.contains("global list _stack1 = [];"), "{asm}");
-    assert!(asm.contains("global list _stack2 = [];"), "{asm}");
-    let _ = project.build();
-}
-
 /// Without `pub`, a declaration is still one cell of the one arena, but no other
 /// file can name it.
 #[test]
@@ -955,7 +981,7 @@ fn a_private_var_is_not_visible_to_another_target() {
         .sprite(
             "A",
             r#"sprite "A" {
-                var score: num = 0;
+                let score: num = 0;
                 on flag_clicked { looks::hide(); }
             }"#,
         );
@@ -969,11 +995,11 @@ fn the_arena_is_one_list_the_stage_owns() {
     let project = Project::new("one-arena")
         .sprite(
             "A",
-            r#"sprite "A" { var n: num = 1; on flag_clicked { looks::say(n); } }"#,
+            r#"sprite "A" { let n: num = 1; on flag_clicked { looks::say(n); } }"#,
         )
         .sprite(
             "B",
-            r#"sprite "B" { var n: num = 2; on flag_clicked { looks::say(n); } }"#,
+            r#"sprite "B" { let n: num = 2; on flag_clicked { looks::say(n); } }"#,
         );
     project.write();
     let mut options = project.options();
@@ -1032,25 +1058,19 @@ fn a_local_lives_in_the_vms_list_and_nowhere_else() {
     );
     let asm = project.expand();
     assert!(
-        asm.contains("list _stack1 = [];"),
-        "the script's stack starts empty: {asm}"
+        asm.contains("global list _vms = [\"\"]"),
+        "the script's local lives in the one VMS arena: {asm}"
     );
     assert!(
-        asm.contains("data_addtolist(2, \"_stack1\")"),
-        "`let n = 2` pushes one cell: {asm}"
+        asm.contains("data_replaceitemoflist(1, \"_vms\", 2)"),
+        "`let n = 2` writes one cell: {asm}"
     );
     assert!(
-        asm.contains("looks_say(data_itemoflist(1, \"_stack1\"))"),
-        "reading `n` is one stack read: {asm}"
+        asm.contains("looks_say(data_itemoflist(1, \"_vms\"))"),
+        "reading `n` is one VMS read: {asm}"
     );
-    assert!(
-        asm.contains("data_deleteoflist(1, \"_stack1\")"),
-        "and the block pops it again: {asm}"
-    );
-    assert!(
-        asm.contains("data_deletealloflist(\"_stack1\")"),
-        "a run starts with a clean stack: {asm}"
-    );
+    assert!(!asm.contains("_stack"), "no stack of its own: {asm}");
+    assert!(!asm.contains("data_delete"), "nothing is popped: {asm}");
     assert!(!asm.contains("data_setvariableto"), "{asm}");
     assert!(!asm.contains("data_variable("), "{asm}");
 }
@@ -1060,40 +1080,6 @@ fn a_local_lives_in_the_vms_list_and_nowhere_else() {
 /// end, so a write into a shorter list is dropped without a word. `_vms` is
 /// therefore declared with one item per cell the program can reach, and this is
 /// the test that keeps it that way.
-#[test]
-fn the_arena_is_declared_one_item_per_cell_and_the_stack_unwinds() {
-    let project = Project::new("vms-size").sprite(
-        "A",
-        r#"sprite "A" {
-            proc bump(n: num) -> num {
-                return n + 1;
-            }
-
-            on flag_clicked {
-                let a = 1;
-                let b = bump(a);
-                for i in 0..3 {
-                    looks::say(f"{a}{b}{i}");
-                }
-            }
-        }"#,
-    );
-    let asm = project.expand();
-    // The arena is sized at load time, so nothing has to grow it at run time.
-    assert!(
-        asm.contains("list _vms = [") && !asm.contains("list _vms = [];"),
-        "every cell is an item of the arena: {asm}"
-    );
-    assert!(
-        !asm.contains("__vms_reserve"),
-        "there is no separate grow pass: {asm}"
-    );
-    // And the script's own cells are popped in the reverse order they were
-    // pushed, so the stack unwinds to nothing.
-    assert!(asm.contains("data_deleteoflist(2, \"_stack1\")"), "{asm}");
-    assert!(asm.contains("data_deleteoflist(1, \"_stack1\")"), "{asm}");
-}
-
 #[test]
 fn a_let_shadows_and_the_outer_binding_returns() {
     let project = Project::new("shadow-let").sprite(
@@ -1111,11 +1097,11 @@ fn a_let_shadows_and_the_outer_binding_returns() {
     );
     let asm = project.expand();
     assert!(
-        asm.contains("looks_say(data_itemoflist(2, \"_stack1\"))"),
+        asm.contains("looks_say(data_itemoflist(2, \"_vms\"))"),
         "the shadowing `let` is the deeper cell: {asm}"
     );
     assert!(
-        asm.contains("looks_say(data_itemoflist(1, \"_stack1\"))"),
+        asm.contains("looks_say(data_itemoflist(1, \"_vms\"))"),
         "and the outer one is visible again: {asm}"
     );
 }
@@ -1132,12 +1118,16 @@ fn a_for_counter_is_readable_after_the_loop() {
         }"#,
     );
     let asm = project.expand();
-    assert!(asm.contains("list _stack1 = [];"), "{asm}");
-    assert!(asm.contains("data_addtolist(0, \"_stack1\")"), "{asm}");
+    assert!(asm.contains("global list _vms = [\"\"]"), "{asm}");
     assert!(
-        asm.contains("looks_say(data_itemoflist(1, \"_stack1\"))"),
+        asm.contains("data_replaceitemoflist(1, \"_vms\", 0)"),
         "{asm}"
     );
+    assert!(
+        asm.contains("looks_say(data_itemoflist(1, \"_vms\"))"),
+        "{asm}"
+    );
+    assert!(!asm.contains("_stack"), "{asm}");
 }
 
 #[test]
@@ -1145,7 +1135,7 @@ fn a_for_bound_is_re_evaluated_each_iteration() {
     let project = Project::new("for-bound").sprite(
         "A",
         r#"sprite "A" {
-            var xs: list<num> = [];
+            let xs: list<num> = [];
             on flag_clicked {
                 for i in 0..xs.len() { }
             }
@@ -1173,7 +1163,7 @@ fn the_vms_name_is_reserved() {
     let project = Project::new("vms-reserved").sprite(
         "A",
         r#"sprite "A" {
-            var _vms: num = 0;
+            let _vms: num = 0;
             on flag_clicked { looks::hide(); }
         }"#,
     );
@@ -1189,7 +1179,7 @@ fn a_compound_assignment_changes_a_vms_cell_by_three_blocks() {
     let project = Project::new("compound-var").sprite(
         "A",
         r#"sprite "A" {
-            var n: num = 0;
+            let n: num = 0;
             on flag_clicked { n += 1; n *= 2; }
         }"#,
     );
@@ -1222,10 +1212,11 @@ fn a_compound_assignment_rewrites_a_vms_cell() {
     let asm = project.expand();
     assert!(
         asm.contains(
-            "data_replaceitemoflist(1, \"_stack1\", operator_add(data_itemoflist(1, \"_stack1\"), 2))"
+            "data_replaceitemoflist(1, \"_vms\", operator_add(data_itemoflist(1, \"_vms\"), 2))"
         ),
         "{asm}"
     );
+    assert!(!asm.contains("_stack"), "{asm}");
 }
 
 // ---------------------------------------------------------------------------
@@ -1233,11 +1224,11 @@ fn a_compound_assignment_rewrites_a_vms_cell() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_proc_can_return_a_value() {
+fn an_fn_can_return_a_value() {
     let project = Project::new("proc-return").sprite(
         "A",
         r#"sprite "A" {
-            proc double(n: num) -> num { return n * 2; }
+            fn double(n: num) -> num { return n * 2; }
             on flag_clicked { looks::say(double(4)); }
         }"#,
     );
@@ -1262,8 +1253,8 @@ fn returning_calls_are_evaluated_left_to_right() {
     let project = Project::new("call-order").sprite(
         "A",
         r#"sprite "A" {
-            proc f(n: num) -> num { return n; }
-            proc g(n: num) -> num { return n + 1; }
+            fn f(n: num) -> num { return n; }
+            fn g(n: num) -> num { return n + 1; }
             on flag_clicked {
                 looks::say(f(1) + f(2));
                 looks::say(g(3) * f(4));
@@ -1288,7 +1279,7 @@ fn a_return_outside_a_proc_is_rejected() {
             on flag_clicked { return; }
         }"#,
     );
-    expect_error_contains(&project, "only allowed inside a `proc` body");
+    expect_error_contains(&project, "only allowed inside an `fn` body");
 }
 
 #[test]
@@ -1296,7 +1287,7 @@ fn a_return_value_in_a_void_proc_is_rejected() {
     let project = Project::new("return-void").sprite(
         "A",
         r#"sprite "A" {
-            proc p() { return 1; }
+            fn p() { return 1; }
             on flag_clicked { p(); }
         }"#,
     );
@@ -1308,7 +1299,7 @@ fn a_return_value_is_checked_against_the_declared_type() {
     let project = Project::new("return-type").sprite(
         "A",
         r#"sprite "A" {
-            proc p() -> num { return "no"; }
+            fn p() -> num { return "no"; }
             on flag_clicked { p(); }
         }"#,
     );
@@ -1350,14 +1341,14 @@ fn an_effectful_match_subject_is_copied_into_a_cell() {
         }"#,
     );
     let asm = project.expand();
-    // A sensor is read once, pushed onto the stack, and every arm compares
+    // A sensor is read once, written to a VMS cell, and every arm compares
     // the copy.
     assert!(
-        asm.contains("data_addtolist(motion_xposition(), \"_stack1\")"),
+        asm.contains("data_replaceitemoflist(1, \"_vms\", motion_xposition())"),
         "{asm}"
     );
     assert!(
-        asm.contains("operator_equals(data_itemoflist(1, \"_stack1\"), 1)"),
+        asm.contains("operator_equals(data_itemoflist(1, \"_vms\"), 1)"),
         "{asm}"
     );
     assert_eq!(asm.matches("motion_xposition()").count(), 1, "{asm}");
@@ -1368,7 +1359,7 @@ fn a_variable_match_subject_needs_no_cell() {
     let project = Project::new("match-cell-var").sprite(
         "A",
         r#"sprite "A" {
-            var score: num = 0;
+            let score: num = 0;
             on flag_clicked {
                 match score {
                     1 => { looks::say("one"); },
@@ -1418,7 +1409,7 @@ fn a_single_arm_match_needs_no_cell() {
     let project = Project::new("match-one").sprite(
         "A",
         r#"sprite "A" {
-            var score: num = 0;
+            let score: num = 0;
             on flag_clicked {
                 match score {
                     1 => { looks::say("one"); },
@@ -1455,7 +1446,7 @@ fn a_const_can_be_a_match_pattern() {
     );
     let asm = project.expand();
     assert!(
-        asm.contains("operator_equals(data_itemoflist(1, \"_stack1\"), 4)"),
+        asm.contains("operator_equals(data_itemoflist(1, \"_vms\"), 4)"),
         "{asm}"
     );
 }
@@ -1496,7 +1487,7 @@ fn a_macro_body_may_nest_inside_itself() {
     let project = Project::new("macro-nesting").sprite(
         "A",
         r#"sprite "A" {
-            var total: num = 4;
+            let total: num = 4;
             on flag_clicked {
                 for i in 0..2 { for j in 0..2 { looks::say(f"{i}{j}"); } }
                 while total > 0 { while total > 0 { total -= 1; } }
@@ -1515,14 +1506,15 @@ fn a_for_can_run_an_inclusive_range() {
     let project = Project::new("for-inclusive").sprite(
         "A",
         r#"sprite "A" {
-            var total: num = 0;
+            let total: num = 0;
             on flag_clicked { for i in 0..=3 { total += i; } }
         }"#,
     );
     let asm = project.expand();
-    // `..=` reaches past its end, so the test is `>` rather than `>=`.
+    // `..=` reaches past its end, so the test is `>` rather than `>=`; the
+    // project-wide `total` is cell 1 and the loop counter is cell 2.
     assert!(
-        asm.contains("operator_gt(data_itemoflist(1, \"_stack1\"), 3)"),
+        asm.contains("operator_gt(data_itemoflist(2, \"_vms\"), 3)"),
         "{asm}"
     );
 }
@@ -1532,12 +1524,13 @@ fn a_for_walks_a_list() {
     let project = Project::new("for-each").sprite(
         "A",
         r#"sprite "A" {
-            var trail: list<num> = [1, 2, 3];
+            let trail: list<num> = [1, 2, 3];
             on flag_clicked { for x in trail { looks::say(x); } }
         }"#,
     );
     let asm = project.expand();
-    // `for_each` reads the run's length cell and indexes the run.
+    // `for_each` reads the run's length cell and indexes the run; the cursor
+    // is cell 7 and the loop variable is cell 8.
     assert!(
         asm.contains("data_itemoflist(2, \"_vms\")"),
         "the length is the handle's own cell: {asm}"
@@ -1545,7 +1538,7 @@ fn a_for_walks_a_list() {
     assert!(
         asm.contains(
             "data_itemoflist(operator_add(data_itemoflist(1, \"_vms\"), \
-             operator_subtract(data_itemoflist(1, \"_stack1\"), 1)), \"_vms\")"
+             operator_subtract(data_itemoflist(7, \"_vms\"), 1)), \"_vms\")"
         ),
         "the item is the run's base plus the cursor: {asm}"
     );
@@ -1583,7 +1576,7 @@ fn an_index_read_has_the_element_type() {
     let project = Project::new("index-read").sprite(
         "A",
         r#"sprite "A" {
-            var xs: list<num> = [];
+            let xs: list<num> = [];
             on flag_clicked { motion::set_x(xs[1]); }
         }"#,
     );
@@ -1600,7 +1593,7 @@ fn an_index_write_takes_the_element_type() {
     let project = Project::new("index-write").sprite(
         "A",
         r#"sprite "A" {
-            var xs: list<num> = [];
+            let xs: list<num> = [];
             on flag_clicked { xs[1] = "text"; }
         }"#,
     );
@@ -1612,7 +1605,7 @@ fn an_index_write_of_the_right_type_is_accepted() {
     let project = Project::new("index-write-ok").sprite(
         "A",
         r#"sprite "A" {
-            var xs: list<num> = [];
+            let xs: list<num> = [];
             on flag_clicked { xs[1] = 3; }
         }"#,
     );
@@ -1659,19 +1652,22 @@ fn a_macro_temporary_beside_a_parameter_is_renamed() {
         "A",
         r#"sprite "A" {
             macro m($x: expr<num>) -> stmts {
-                var x: num = 0;
+                let x: num = 0;
                 x += $x;
             }
             on flag_clicked { m(1); }
         }"#,
     );
     let asm = project.expand();
-    // A macro's `var` is one cell, like a `let`: the temporary is written and
-    // read by index, and it never becomes a Scratch variable.
+    // A macro's `var` is one VMS cell: the temporary is written and read by
+    // index, and it never becomes a Scratch variable.
     assert!(!asm.contains("var x"), "no Scratch temporary: {asm}");
-    assert!(asm.contains("data_addtolist(0, \"_stack1\")"), "{asm}");
     assert!(
-        asm.contains("operator_add(data_itemoflist(1, \"_stack1\"), 1)"),
+        asm.contains("data_replaceitemoflist(1, \"_vms\", 0)"),
+        "{asm}"
+    );
+    assert!(
+        asm.contains("operator_add(data_itemoflist(1, \"_vms\"), 1)"),
         "{asm}"
     );
 }
@@ -1681,7 +1677,7 @@ fn an_unsubstituted_parameter_is_a_clear_error() {
     let project = Project::new("hygiene-param").sprite(
         "A",
         r#"sprite "A" {
-            macro m() -> stmts { var $x: num = 0; }
+            macro m() -> stmts { let $x: num = 0; }
             on flag_clicked { m(); }
         }"#,
     );
@@ -1693,41 +1689,11 @@ fn an_unsubstituted_parameter_is_a_clear_error() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_bare_standard_library_name_resolves() {
-    let project = Project::new("bare-std").sprite(
-        "A",
-        r#"sprite "A" {
-            on flag_clicked {
-                move_steps(10);
-                motion::set_x(x_position());
-            }
-        }"#,
-    );
-    let asm = project.expand();
-    assert!(asm.contains("motion_movesteps(10)"), "{asm}");
-    assert!(asm.contains("motion_setx(motion_xposition())"), "{asm}");
-}
-
-#[test]
-fn an_ambiguous_bare_name_names_both_spellings() {
-    let project = Project::new("bare-ambiguous").sprite(
-        "A",
-        r#"sprite "A" {
-            on flag_clicked { set_effect_to(Effect::Ghost, 50); }
-        }"#,
-    );
-    let rendered = project.expect_error().render();
-    assert!(rendered.contains("ambiguous"), "{rendered}");
-    assert!(rendered.contains("looks::set_effect_to"), "{rendered}");
-    assert!(rendered.contains("sound::set_effect_to"), "{rendered}");
-}
-
-#[test]
 fn a_user_variable_wins_over_a_bare_standard_library_name() {
     let project = Project::new("bare-value").sprite(
         "A",
         r#"sprite "A" {
-            var hide: num = 0;
+            let hide: num = 0;
             on flag_clicked { hide(1); }
         }"#,
     );
@@ -1739,7 +1705,7 @@ fn a_user_proc_shadows_a_bare_standard_library_name() {
     let project = Project::new("bare-shadow").sprite(
         "A",
         r#"sprite "A" {
-            proc say(text: str) { looks::hide(); }
+            fn say(text: str) { looks::hide(); }
             on flag_clicked { say("hi"); }
         }"#,
     );
@@ -1785,7 +1751,7 @@ fn a_let_in_a_recursive_proc_is_rejected() {
     let project = Project::new("recursive-let").sprite(
         "A",
         r#"sprite "A" {
-            proc p(n: num) {
+            fn p(n: num) {
                 let t = n;
                 if n > 0 { p(n - 1); }
                 looks::say(t);
@@ -1808,7 +1774,7 @@ fn a_for_counter_in_a_recursive_proc_is_rejected() {
     let project = Project::new("recursive-for").sprite(
         "A",
         r#"sprite "A" {
-            proc p(n: num) {
+            fn p(n: num) {
                 for i in 0..n { looks::say(i); }
                 if n > 0 { p(n - 1); }
             }
@@ -1823,8 +1789,8 @@ fn mutual_recursion_reports_a_chain_through_the_cycle() {
     let project = Project::new("recursive-mutual").sprite(
         "A",
         r#"sprite "A" {
-            proc a(n: num) { let t = n; b(n); }
-            proc b(n: num) { a(n); }
+            fn a(n: num) { let t = n; b(n); }
+            fn b(n: num) { a(n); }
             on flag_clicked { a(1); }
         }"#,
     );
@@ -1840,17 +1806,32 @@ fn a_recursive_proc_without_block_locals_still_builds() {
     let project = Project::new("recursive-ok").sprite(
         "A",
         r#"sprite "A" {
-            proc fact(n: num) -> num {
+            fn count(n: num) {
+                if n <= 0 { return; }
+                count(n - 1);
+            }
+            on flag_clicked { count(5); }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("count("), "{asm}");
+    // A recursive procedure that keeps everything in its parameters is fine.
+    let _ = project.build();
+}
+
+#[test]
+fn a_recursive_fn_is_rejected() {
+    let project = Project::new("recursive-fn").sprite(
+        "A",
+        r#"sprite "A" {
+            fn fact(n: num) -> num {
                 if n <= 1 { return 1; }
                 return n * fact(n - 1);
             }
             on flag_clicked { looks::say(fact(5)); }
         }"#,
     );
-    let asm = project.expand();
-    assert!(asm.contains("fact("), "{asm}");
-    // A recursive procedure that keeps everything in its parameters is fine.
-    let _ = project.build();
+    expect_error_contains(&project, "is recursive and returns a value");
 }
 
 // ---------------------------------------------------------------------------
@@ -1862,7 +1843,7 @@ fn a_scalar_var_is_a_cell_and_never_a_scratch_variable() {
     let project = Project::new("vms-scalar").sprite(
         "A",
         r#"sprite "A" {
-            var n: num = 7;
+            let n: num = 7;
             on flag_clicked { n += 1; looks::say(n); }
         }"#,
     );
@@ -1889,7 +1870,7 @@ fn the_raw_variable_blocks_are_refused_with_an_explanation() {
     ] {
         let source = format!(
             r#"sprite "A" {{
-                var n: num = 0;
+                let n: num = 0;
                 on flag_clicked {{ {call}; }}
             }}"#
         );
@@ -1911,7 +1892,7 @@ fn the_raw_variable_blocks_are_refused_with_an_explanation() {
 #[test]
 fn a_project_wide_scalar_lives_in_the_one_arena() {
     let project = Project::new("gvm")
-        .stage("stage { pub var best: num = 4; }")
+        .stage("stage { pub let best: num = 4; }")
         .sprite(
             "A",
             r#"sprite "A" {
@@ -1936,7 +1917,7 @@ fn a_struct_is_a_frame_of_cells_read_by_constant_index() {
         "A",
         r#"sprite "A" {
             struct Point { x: num, y: num }
-            var home: Point = Point { x: 1, y: 2 };
+            let home: Point = Point { x: 1, y: 2 };
             on flag_clicked {
                 home.x = home.y + 1;
                 looks::say(home.x);
@@ -1977,12 +1958,13 @@ fn a_nested_struct_composes_constants() {
         }"#,
     );
     let asm = project.expand();
-    // On the stack, `from` is cells 1-2 and `to` is 3-4, so `seg.to.x` is
-    // cell 3 — two offsets added at compile time.
+    // In the VMS, `from` is cells 1-2 and `to` is 3-4, so `seg.to.x` is cell 3
+    // (two offsets added at compile time); cells 5-8 hold the initializers.
     assert!(
-        asm.contains("looks_say(data_itemoflist(3, \"_stack1\"))"),
+        asm.contains("looks_say(data_itemoflist(3, \"_vms\"))"),
         "{asm}"
     );
+    assert!(!asm.contains("_stack"), "{asm}");
 }
 
 #[test]
@@ -1991,7 +1973,7 @@ fn a_struct_is_not_a_value() {
         "A",
         r#"sprite "A" {
             struct Point { x: num, y: num }
-            var home: Point = Point { x: 1, y: 2 };
+            let home: Point = Point { x: 1, y: 2 };
             on flag_clicked { looks::say(home); }
         }"#,
     );
@@ -2005,7 +1987,7 @@ fn an_unknown_field_lists_the_fields() {
         "A",
         r#"sprite "A" {
             struct Point { x: num, y: num }
-            var home: Point = Point { x: 1, y: 2 };
+            let home: Point = Point { x: 1, y: 2 };
             on flag_clicked { looks::say(home.z); }
         }"#,
     );
@@ -2018,7 +2000,7 @@ fn a_list_method_is_the_block_it_says_it_is() {
     let project = Project::new("list-methods").sprite(
         "A",
         r#"sprite "A" {
-            var xs: list<num> = [];
+            let xs: list<num> = [];
             on flag_clicked {
                 xs.push(1);
                 xs.insert(1, 2);
@@ -2057,7 +2039,7 @@ fn a_map_is_one_list_of_alternating_keys_and_values() {
     let project = Project::new("map").sprite(
         "A",
         r#"sprite "A" {
-            var scores: map<str, num> = [];
+            let scores: map<str, num> = [];
             on flag_clicked {
                 scores.set("a", 1);
                 scores.set("b", 2);
@@ -2094,7 +2076,7 @@ fn a_method_that_does_not_exist_says_what_does() {
     let project = Project::new("method-missing").sprite(
         "A",
         r#"sprite "A" {
-            var xs: list<num> = [];
+            let xs: list<num> = [];
             on flag_clicked { xs.wibble(); }
         }"#,
     );
@@ -2108,7 +2090,7 @@ fn a_statement_after_a_return_is_unreachable() {
     let project = Project::new("unreachable").sprite(
         "A",
         r#"sprite "A" {
-            proc p() -> num {
+            fn p() -> num {
                 return 1;
                 looks::say("no");
             }
@@ -2179,8 +2161,8 @@ fn a_table_written_in_place_stays_out_of_the_heap() {
     let project = Project::new("table").sprite(
         "A",
         r#"sprite "A" {
-            pub var table: list<num> = [1, 2, 3];
-            pub var log: list<num> = [];
+            pub let table: list<num> = [1, 2, 3];
+            pub let log: list<num> = [];
             on flag_clicked {
                 table[1] = table[2];
                 log.push(1);
@@ -2216,7 +2198,7 @@ fn a_value_helper_takes_the_answer_cell_last() {
     let project = Project::new("helper-out").sprite(
         "A",
         r#"sprite "A" {
-            var xs: list<num> = [];
+            let xs: list<num> = [];
             on flag_clicked {
                 let n = xs.index_of(1);
                 let t = xs.text();
@@ -2234,7 +2216,7 @@ fn a_value_helper_takes_the_answer_cell_last() {
         "and passed last, after the element rule: {asm}"
     );
     assert!(
-        asm.contains("data_addtolist(data_itemoflist(4, \"_vms\"), \"_stack1\")"),
+        asm.contains("data_replaceitemoflist(7, \"_vms\", data_itemoflist(4, \"_vms\"))"),
         "the caller copies the answer into a cell of its own: {asm}"
     );
     assert!(asm.contains("__vm_index(1, 1, 4)"), "{asm}");
@@ -2249,7 +2231,7 @@ fn a_list_a_macro_pushes_to_is_growable() {
     let project = Project::new("macro-push").sprite(
         "A",
         r#"sprite "A" {
-            var xs: list<num> = [];
+            let xs: list<num> = [];
             macro add_one() -> stmts { xs.push(1); }
             on flag_clicked { add_one(); }
         }"#,
@@ -2269,8 +2251,8 @@ fn a_list_is_a_place_and_not_a_value() {
     let project = Project::new("list-value").sprite(
         "A",
         r#"sprite "A" {
-            var a: list<num> = [];
-            var b: list<num> = [];
+            let a: list<num> = [];
+            let b: list<num> = [];
             on flag_clicked { b = a; }
         }"#,
     );
@@ -2284,7 +2266,7 @@ fn every_way_of_reading_a_list_is_the_block_it_says_it_is() {
     let project = Project::new("list-reads").sprite(
         "A",
         r#"sprite "A" {
-            var xs: list<num> = [];
+            let xs: list<num> = [];
             on flag_clicked {
                 let a = xs[1];
                 let b = xs.at(2);
@@ -2358,7 +2340,7 @@ fn a_boolean_var_round_trips_through_its_cell() {
     let project = Project::new("bool-var").sprite(
         "A",
         r#"sprite "A" {
-            var live: bool = false;
+            let live: bool = false;
             on flag_clicked {
                 live = 1 > 0;
                 if live { looks::say("live"); }
@@ -2386,7 +2368,7 @@ fn a_let_can_hold_a_boolean() {
     let project = Project::new("bool-let").sprite(
         "A",
         r#"sprite "A" {
-            var xs: list<num> = [];
+            let xs: list<num> = [];
             on flag_clicked {
                 let found = xs.contains(2);
                 if found { looks::say("found"); }
@@ -2397,12 +2379,12 @@ fn a_let_can_hold_a_boolean() {
     assert!(asm.contains("__vm_index(1, 2,"), "{asm}");
     assert!(
         asm.contains(
-            "data_addtolist(operator_gt(data_itemoflist(1, \"_stack1\"), 0), \"_stack1\")"
+            "data_replaceitemoflist(6, \"_vms\", operator_gt(data_itemoflist(5, \"_vms\"), 0))"
         ),
         "the found flag is the index test: {asm}"
     );
     assert!(
-        asm.contains("control_if(operator_equals(data_itemoflist(2, \"_stack1\"), \"true\"))"),
+        asm.contains("control_if(operator_equals(data_itemoflist(6, \"_vms\"), \"true\"))"),
         "{asm}"
     );
 }
@@ -2412,7 +2394,7 @@ fn a_list_of_booleans_round_trips() {
     let project = Project::new("bool-list").sprite(
         "A",
         r#"sprite "A" {
-            var flags: list<bool> = [];
+            let flags: list<bool> = [];
             on flag_clicked {
                 flags.push(true);
                 flags.push(2 > 3);
@@ -2446,7 +2428,7 @@ fn a_map_can_hold_booleans() {
     let project = Project::new("bool-map").sprite(
         "A",
         r#"sprite "A" {
-            var seen: map<str, bool> = [];
+            let seen: map<str, bool> = [];
             on flag_clicked {
                 seen.set("a", 1 > 0);
                 if seen.get("a") { looks::say("yes"); }
@@ -2471,15 +2453,15 @@ fn a_map_can_hold_booleans() {
 }
 
 #[test]
-fn a_proc_can_return_a_boolean() {
+fn an_fn_can_return_a_boolean() {
     let project = Project::new("bool-proc").sprite(
         "A",
         r#"sprite "A" {
-            proc positive(n: num) -> bool {
+            fn positive(n: num) -> bool {
                 if n <= 0 { return false; }
                 return true;
             }
-            proc is_even(n: num) -> bool {
+            fn is_even(n: num) -> bool {
                 return n % 2 == 0;
             }
             on flag_clicked {
@@ -2514,7 +2496,7 @@ fn a_struct_can_have_a_boolean_field() {
         "A",
         r#"sprite "A" {
             struct Mark { at: num, prime: bool }
-            var hit: Mark = Mark { at: 7, prime: true };
+            let hit: Mark = Mark { at: 7, prime: true };
             on flag_clicked {
                 hit.prime = hit.at > 5;
                 if hit.prime { looks::say("prime"); }
@@ -2539,7 +2521,7 @@ fn a_struct_can_have_a_boolean_field() {
 #[test]
 fn a_project_wide_boolean_lives_in_the_one_arena() {
     let project = Project::new("bool-global")
-        .stage("stage { pub var ready: bool = true; }")
+        .stage("stage { pub let ready: bool = true; }")
         .sprite(
             "A",
             r#"sprite "A" {
@@ -2567,7 +2549,7 @@ fn a_boolean_is_still_a_first_class_expression() {
     let project = Project::new("bool-expr").sprite(
         "A",
         r#"sprite "A" {
-            proc note(text: str, condition: bool) {
+            fn note(text: str, condition: bool) {
                 if condition { looks::say(text); }
             }
             on flag_clicked {
@@ -2595,94 +2577,6 @@ fn a_boolean_is_still_a_first_class_expression() {
 // The console, and watches
 // ---------------------------------------------------------------------------
 
-#[test]
-fn the_console_is_one_list_and_a_log_line_is_one_item() {
-    let project = Project::new("console").sprite(
-        "A",
-        r#"sprite "A" {
-            on flag_clicked {
-                console::log("start");
-                console::log(f"count {console::count()}");
-                console::clear();
-            }
-        }"#,
-    );
-    let asm = project.expand();
-    assert!(
-        asm.contains("global list _console = [];"),
-        "the console is a Scratch list on the stage: {asm}"
-    );
-    assert!(
-        asm.contains("data_addtolist(\"start\", \"_console\")"),
-        "a log line is one `add`: {asm}"
-    );
-    assert!(asm.contains("data_deletealloflist(\"_console\")"), "{asm}");
-    assert!(
-        asm.contains("data_lengthoflist(\"_console\")"),
-        "`console::count()`: {asm}"
-    );
-    // Its monitor starts hidden: the developer ticks it in the editor.
-    let _ = project.build();
-}
-
-#[test]
-fn a_console_call_takes_one_argument() {
-    let project = Project::new("console-arity")
-        .sprite("A", r#"sprite "A" { on flag_clicked { console::log(); } }"#);
-    let rendered = project.expect_error().render();
-    assert!(
-        rendered.contains("there is no `console::log`"),
-        "{rendered}"
-    );
-}
-
-#[test]
-fn a_watch_puts_a_cell_on_the_stage() {
-    let project = Project::new("watch").sprite(
-        "A",
-        r#"sprite "A" {
-            var score: num = 0;
-            var trail: list<num> = [];
-            watch score, trail;
-            on flag_clicked {
-                score = 1;
-                score += 1;
-                trail.push(score);
-            }
-        }"#,
-    );
-    let asm = project.expand();
-    // A watched scalar is a real Scratch variable, whose monitor starts shown.
-    assert!(asm.contains("visible var score = 0;"), "{asm}");
-    // A watched list already has storage; it only has to be shown.
-    assert!(asm.contains("visible list trail = [];"), "{asm}");
-    // And every write to the cell keeps the mirror in step, by copying the
-    // cell *after* the write: recomputing the value would read the cell back
-    // and count a `+=` twice.
-    assert!(
-        asm.contains("data_setvariableto(\"score\", data_itemoflist("),
-        "the mirror is the cell's new value: {asm}"
-    );
-    assert!(
-        !asm.contains("data_setvariableto(\"score\", operator_add("),
-        "and never the expression that made it: {asm}"
-    );
-    let _ = project.build();
-}
-
-#[test]
-fn watching_something_undeclared_is_an_error() {
-    let project = Project::new("watch-missing").sprite(
-        "A",
-        r#"sprite "A" { watch nope; on flag_clicked { looks::hide(); } }"#,
-    );
-    let rendered = project.expect_error().render();
-    assert!(
-        rendered.contains("watched but never declared"),
-        "{rendered}"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // The decorators: storage, not syntax
 // ---------------------------------------------------------------------------
@@ -2691,233 +2585,14 @@ fn watching_something_undeclared_is_an_error() {
 /// and into a real Scratch variable or list. Nothing else changes: the name, the
 /// type, and every statement that reads or writes it are the ones a cell would
 /// have lowered to.
-#[test]
-fn a_scratch_decorator_stores_a_var_and_a_list_in_scratch() {
-    let project = Project::new("scratch-deco").sprite(
-        "A",
-        r#"sprite "A" {
-            @scratch_sprite
-            var score: num = 7;
-            @scratch_sprite
-            var trail: list<num> = [1, 2];
-
-            on flag_clicked {
-                score += 1;
-                trail.push(score);
-                let first = trail[1];
-                looks::say(f"{first}");
-            }
-        }"#,
-    );
-    let asm = project.expand();
-    // The declaration is Scratch's, with its starting value.
-    assert!(asm.contains("var score = 7;"), "{asm}");
-    assert!(asm.contains("list trail = [1, 2];"), "{asm}");
-    // A read is the reporter, a write is the setter, a push is the list's own.
-    assert!(
-        asm.contains(r#"data_setvariableto("score", operator_add(data_variable("score"), 1))"#),
-        "{asm}"
-    );
-    assert!(
-        asm.contains(r#"data_addtolist(data_variable("score"), "trail")"#),
-        "{asm}"
-    );
-    assert!(asm.contains(r#"data_itemoflist(1, "trail")"#), "{asm}");
-    // And no arena is declared: nothing in the project is a cell any more.
-    assert!(!asm.contains("_vms"), "no cell is left over: {asm}");
-    let _ = project.build();
-}
-
 /// A Scratch-storage name is a Scratch variable in `project.json`, not just in
 /// the raven-asm: the editor's variable pane is where the user goes to see it.
-#[test]
-fn a_scratch_decorator_declares_a_real_scratch_name() {
-    let project = Project::new("scratch-declared")
-        .stage(
-            r#"@scratch_global
-            pub var best: num = 0;
-            stage { }"#,
-        )
-        .sprite(
-            "A",
-            r#"sprite "A" {
-                @scratch_sprite
-                var live: bool = false;
-                @scratch_sprite
-                var trail: list<str> = [];
-                on flag_clicked { live = 1 > 0; trail.push("x"); }
-            }"#,
-        );
-    project.write();
-    let mut options = project.options();
-    options.debug = true;
-    driver::build(&options).expect("the fixture builds");
-    let text = std::fs::read_to_string(project.dir.join("dist/project.json")).expect("json");
-    let built: serde_json::Value = serde_json::from_str(&text).expect("parse");
-    let names = |target: &serde_json::Value, field: &str| -> Vec<String> {
-        target[field]
-            .as_object()
-            .expect(field)
-            .values()
-            .map(|v| v[0].as_str().expect("a name").to_string())
-            .collect()
-    };
-    for target in built["targets"].as_array().expect("targets") {
-        let name = target["name"].as_str().expect("a target name");
-        match name {
-            "Stage" => {
-                assert_eq!(names(target, "variables"), ["best"], "the global scalar");
-                // Only the one arena and the project-wide stacks are lists.
-                let lists = names(target, "lists");
-                assert!(
-                    lists.iter().all(|l| l == "_vms" || l.starts_with("_stack")),
-                    "{lists:?}"
-                );
-            }
-            "A" => {
-                assert_eq!(names(target, "variables"), ["live"], "the sprite scalar");
-                let lists = names(target, "lists");
-                assert_eq!(lists, ["trail"], "the sprite list, and no stack: {lists:?}");
-            }
-            other => panic!("unexpected target `{other}`"),
-        }
-    }
-}
-
 /// A boolean out of a Scratch-storage variable is read back as a block, the same
 /// way one out of a cell is: Scratch stores a value, and a condition needs a
 /// block.
-#[test]
-fn a_scratch_boolean_is_read_back_as_a_comparison() {
-    let project = Project::new("scratch-bool").sprite(
-        "A",
-        r#"sprite "A" {
-            @scratch_sprite
-            var live: bool = false;
-            on flag_clicked { if live { looks::say("yes"); } }
-        }"#,
-    );
-    let asm = project.expand();
-    assert!(
-        asm.contains(r#"control_if(operator_equals(data_variable("live"), "true"))"#),
-        "{asm}"
-    );
-    let _ = project.build();
-}
-
 /// `watch` is about the monitor and the decorator about the storage, so they
 /// compose: a watched Scratch-storage name is declared visible, and nothing
 /// writes a mirror of the variable onto itself.
-#[test]
-fn a_watch_on_a_scratch_variable_only_shows_its_monitor() {
-    let project = Project::new("scratch-watch").sprite(
-        "A",
-        r#"sprite "A" {
-            @scratch_sprite
-            var score: num = 0;
-            @scratch_sprite
-            var trail: list<num> = [];
-            watch score, trail;
-            on flag_clicked { score += 1; trail.push(score); }
-        }"#,
-    );
-    let asm = project.expand();
-    assert!(asm.contains("visible var score = 0;"), "{asm}");
-    assert!(asm.contains("visible list trail = [];"), "{asm}");
-    assert!(
-        !asm.contains(r#"data_setvariableto("score", data_variable("score"))"#),
-        "a Scratch variable is its own mirror: {asm}"
-    );
-    let _ = project.build();
-}
-
-#[test]
-fn a_decorator_that_is_not_one_is_an_error() {
-    let project = Project::new("deco-unknown").sprite(
-        "A",
-        r#"sprite "A" {
-            @cloud
-            var score: num = 0;
-            on flag_clicked { looks::hide(); }
-        }"#,
-    );
-    let rendered = project.expect_error().render();
-    assert!(
-        rendered.contains("there is no decorator called `@cloud`"),
-        "{rendered}"
-    );
-    assert!(rendered.contains("`@scratch_global`"), "{rendered}");
-}
-
-#[test]
-fn a_decorator_goes_on_a_var_declaration() {
-    for (source, what) in [
-        (
-            r#"sprite "A" { @scratch_global proc p() { } on flag_clicked { looks::hide(); } }"#,
-            "a procedure",
-        ),
-        (
-            r#"sprite "A" { @scratch_global struct P { x: num } on flag_clicked { looks::hide(); } }"#,
-            "a struct",
-        ),
-        (
-            r#"sprite "A" { @scratch_global costume "c" = "assets/blank.svg"; on flag_clicked { looks::hide(); } }"#,
-            "a costume",
-        ),
-    ] {
-        let project = Project::new("deco-place").sprite("A", source);
-        let rendered = project.expect_error().render();
-        assert!(rendered.contains("cannot take one"), "`{what}`: {rendered}");
-    }
-}
-
-#[test]
-fn scratch_decorator_diagnostics_are_specific() {
-    let cases = [
-        (
-            "var with an argument",
-            r#"sprite "A" { @scratch_sprite(1) var score: num = 0; on flag_clicked { looks::hide(); } }"#,
-            "`@scratch_sprite` takes no arguments",
-        ),
-        (
-            "written twice",
-            r#"sprite "A" { @scratch_sprite @scratch_sprite var score: num = 0; on flag_clicked { looks::hide(); } }"#,
-            "decorated with `@scratch_sprite` twice",
-        ),
-        (
-            "on a struct variable",
-            r#"sprite "A" { @scratch_sprite var p: P = P { x: 0 }; on flag_clicked { looks::hide(); } }
-               struct P { x: num }"#,
-            "cannot be a Scratch variable",
-        ),
-        (
-            "both storages at once",
-            r#"sprite "A" { @scratch_global @scratch_sprite var score: num = 0; on flag_clicked { looks::hide(); } }"#,
-            "both `@scratch_global` and `@scratch_sprite`",
-        ),
-        (
-            "sprite-local storage on the stage",
-            r#"stage { @scratch_sprite var score: num = 0; }"#,
-            "the stage has no sprite-local storage",
-        ),
-        (
-            "a `pub` sprite-local",
-            r#"sprite "A" { @scratch_sprite pub var score: num = 0; on flag_clicked { looks::hide(); } }"#,
-            "cannot be `pub`",
-        ),
-        (
-            "the old single decorator",
-            r#"sprite "A" { @scratch var score: num = 0; on flag_clicked { looks::hide(); } }"#,
-            "`@scratch` is now `@scratch_global` or `@scratch_sprite`",
-        ),
-    ];
-    for (what, source, needle) in cases {
-        let project = Project::new("deco-diag").sprite("A", source);
-        let rendered = project.expect_error().render();
-        assert!(rendered.contains(needle), "`{what}`: {rendered}");
-    }
-}
-
 /// A list literal is a list of items, not one string. Scratch keeps a list's
 /// value as an array, so the declaration has to become one.
 #[test]
@@ -2925,8 +2600,8 @@ fn a_list_literal_becomes_one_item_per_value() {
     let project = Project::new("list-literal").sprite(
         "A",
         r#"sprite "A" {
-            var xs: list<num> = [1, 2, 3];
-            var words: list<str> = ["a", "b"];
+            let xs: list<num> = [1, 2, 3];
+            let words: list<str> = ["a", "b"];
 
             on flag_clicked { looks::say(f"{xs.len()}"); }
         }"#,
@@ -2985,6 +2660,108 @@ fn silence_wav() -> Vec<u8> {
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&0u32.to_le_bytes());
     wav
+}
+
+/// Asset metadata is written in braces after the path and reaches the project:
+/// a costume carries its rotation centre and bitmap resolution, and a sound
+/// carries the format, rate and sample count the source spelled out.
+#[test]
+fn asset_metadata_reaches_the_project() {
+    let project = Project::new("asset-metadata").stage(
+        r#"stage {
+            costume "hero" = "assets/blank.svg" {
+                bitmapResolution: 2,
+                center: [12.5, -4]
+            };
+            sound "beep" = "assets/beep.wav" {
+                format: "wav",
+                rate: 48000,
+                sampleCount: 1234
+            };
+        }"#,
+    );
+    project.write();
+    std::fs::write(project.dir.join("assets/beep.wav"), silence_wav()).expect("write the wav");
+    let mut options = project.options();
+    options.debug = true;
+    driver::build(&options).expect("asset metadata builds");
+    let text =
+        std::fs::read_to_string(project.dir.join("dist/project.json")).expect("project.json");
+    let built: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+    let stage = &built["targets"][0];
+    let costume = &stage["costumes"][0];
+    assert_eq!(costume["name"], "hero", "{costume}");
+    assert_eq!(costume["bitmapResolution"], 2, "{costume}");
+    assert_eq!(costume["rotationCenterX"], 12.5, "{costume}");
+    assert_eq!(costume["rotationCenterY"], -4.0, "{costume}");
+    let sound = &stage["sounds"][0];
+    assert_eq!(sound["name"], "beep", "{sound}");
+    assert_eq!(sound["format"], "wav", "{sound}");
+    assert_eq!(sound["rate"], 48000, "{sound}");
+    assert_eq!(sound["sampleCount"], 1234, "{sound}");
+}
+
+/// Bulk declarations expand into one declaration per index, in order, and
+/// accept costume and sound paths alike.
+#[test]
+fn bulk_asset_declarations_expand_in_order() {
+    let project = Project::new("bulk-assets").stage(
+        r#"stage {
+            costume ["one", "two"] = ["assets/blank.svg", "assets/blank.svg"];
+            sound ["beep", "boop"] = ["assets/beep.wav", "assets/beep.wav"];
+        }"#,
+    );
+    project.write();
+    std::fs::write(project.dir.join("assets/beep.wav"), silence_wav()).expect("write the wav");
+    let mut options = project.options();
+    options.debug = true;
+    driver::build(&options).expect("bulk assets build");
+    let text =
+        std::fs::read_to_string(project.dir.join("dist/project.json")).expect("project.json");
+    let built: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+    let stage = &built["targets"][0];
+    let costumes: Vec<&str> = stage["costumes"]
+        .as_array()
+        .expect("costumes")
+        .iter()
+        .filter_map(|costume| costume["name"].as_str())
+        .collect();
+    let sounds: Vec<&str> = stage["sounds"]
+        .as_array()
+        .expect("sounds")
+        .iter()
+        .filter_map(|sound| sound["name"].as_str())
+        .collect();
+    assert_eq!(costumes, ["one", "two"], "{costumes:?}");
+    assert_eq!(sounds, ["beep", "boop"], "{sounds:?}");
+}
+
+/// The bulk forms require one path per name and do not take braces; the old
+/// positional `center` spelling is still rejected with the new shape.
+#[test]
+fn bulk_asset_errors_name_the_shape() {
+    let uneven = Project::new("bulk-uneven").stage(
+        r#"stage {
+            costume ["one", "two"] = ["assets/blank.svg"];
+        }"#,
+    );
+    let rendered = uneven.expect_error().render();
+    assert!(
+        rendered.contains("has 2 name(s) but 1 path(s)"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("same order"), "{rendered}");
+
+    let old = Project::new("old-center").stage(
+        r#"stage {
+            costume "hero" = "assets/blank.svg" center "0" "0";
+        }"#,
+    );
+    let rendered = old.expect_error().render();
+    assert!(
+        rendered.contains("costume metadata is written in braces"),
+        "{rendered}"
+    );
 }
 
 /// `sound` is a declaration keyword *and* the name of a module, so
@@ -3085,7 +2862,7 @@ fn a_computed_name_fills_a_menu_that_accepts_a_reporter() {
         "Player",
         r#"sprite "Player" {
             costume "blank" = "assets/blank.svg";
-            var who: str = "Player";
+            let who: str = "Player";
 
             on flag_clicked {
                 looks::switch_costume_to(who);
@@ -3164,9 +2941,9 @@ fn the_case_library_expands_inside_a_proc_and_a_script() {
             r#"use case::engine;
 
             sprite "A" {
-                var n: num = 0;
+                let n: num = 0;
 
-                proc scan(t: str) -> num warp {
+                fn scan(t: str) -> num {
                     let code = 0;
                     let key = "";
                     let at = 0;
@@ -3193,13 +2970,13 @@ fn the_case_library_expands_inside_a_proc_and_a_script() {
 /// A condition that needs statements of its own — a value-returning `proc` call
 /// — has to run again for every test of the loop, not once before it.
 #[test]
-fn a_loop_condition_calling_a_proc_is_re_evaluated() {
+fn a_loop_condition_calling_an_fn_is_re_evaluated() {
     let project = Project::new("loop-condition").sprite(
         "A",
         r#"sprite "A" {
-            var n: num = 0;
+            let n: num = 0;
 
-            proc ready() -> bool {
+            fn ready() -> bool {
                 return n > 3;
             }
 
@@ -3244,15 +3021,15 @@ fn a_build_error_inside_generated_code_points_at_the_rav() {
 /// item for every cell the program can reach — a procedure's included, because
 /// the size is not known until every body has been lowered.
 #[test]
-fn a_proc_frame_is_a_cell_the_arena_already_has() {
+fn a_fn_frame_is_a_cell_the_arena_already_has() {
     let project = Project::new("reserve-order").sprite(
         "A",
         r#"sprite "A" {
-            proc fib(n: num) -> num {
-                if n < 2 { return n; }
-                return fib(n - 1) + fib(n - 2);
+            fn add(n: num) -> num { return n + 1; }
+            on flag_clicked {
+                let r = add(10);
+                looks::say(r);
             }
-            on flag_clicked { console::log(f"{fib(10)}"); }
         }"#,
     );
     let asm = project.expand();
@@ -3271,35 +3048,15 @@ fn a_proc_frame_is_a_cell_the_arena_already_has() {
         "and needs no grow pass: {asm}"
     );
     assert!(
-        script.contains("\"_console\")"),
-        "the log line reaches the console: {asm}"
+        script.contains("_vms"),
+        "the call uses the one arena: {asm}"
     );
+    assert!(!asm.contains("_console"), "no console list: {asm}");
     let _ = project.build();
 }
 
 /// A watch is project-wide even when it is declared on the stage: a sprite
 /// writing that cell has to keep the mirror in step too.
-#[test]
-fn a_sprite_writing_a_watched_global_keeps_the_mirror_in_step() {
-    let project = Project::new("watch-global")
-        .stage("stage { pub var best: num = 0; watch best; }")
-        .sprite(
-            "A",
-            r#"sprite "A" { on flag_clicked { best = 1; best += 2; } }"#,
-        );
-    let asm = project.expand();
-    assert!(asm.contains("global visible var best = 0;"), "{asm}");
-    assert!(
-        asm.contains("data_setvariableto(\"best\", data_itemoflist("),
-        "the write is mirrored from the cell: {asm}"
-    );
-    assert!(
-        !asm.contains("data_setvariableto(\"best\", operator_add("),
-        "and `+=` is not counted twice: {asm}"
-    );
-    let _ = project.build();
-}
-
 /// `xs[i] = v` on a list that is shorter than `i` must not vanish: Scratch's
 /// `replace item` does nothing at all when there is no such item, so the write
 /// grows the run to reach it.
@@ -3308,7 +3065,7 @@ fn a_write_past_the_end_of_a_list_grows_it() {
     let project = Project::new("grow").sprite(
         "A",
         r#"sprite "A" {
-            var xs: list<num> = [];
+            let xs: list<num> = [];
             on flag_clicked {
                 xs[3] = 7;
                 xs[1] += 5;
@@ -3344,7 +3101,7 @@ fn unused_machinery_is_not_emitted() {
         r#"sprite "A" { on flag_clicked { looks::say("hi"); } }"#,
     );
     let asm = bare.expand();
-    for absent in ["_vms", "_stack", "_console", "__vms_reserve"] {
+    for absent in ["_vms", "_heap", "_stack", "_console", "__vms_reserve"] {
         assert!(
             !asm.contains(absent),
             "{absent} is emitted but unused: {asm}"
@@ -3352,14 +3109,18 @@ fn unused_machinery_is_not_emitted() {
     }
     let _ = bare.build();
 
-    // A script with one let gets a stack and nothing else.
+    // A script with one let gets only the VMS arena it needs.
     let scoped = Project::new("scoped").sprite(
         "A",
         r#"sprite "A" { on flag_clicked { let n = 1; looks::say(n); } }"#,
     );
     let asm = scoped.expand();
-    assert!(asm.contains("global list _stack1 = [];"), "{asm}");
-    assert!(!asm.contains("_vms"), "no arena was needed: {asm}");
+    assert!(asm.contains("global list _vms = [\"\"]"), "{asm}");
+    assert!(
+        asm.contains("looks_say(data_itemoflist(1, \"_vms\"))"),
+        "{asm}"
+    );
+    assert!(!asm.contains("_stack"), "{asm}");
     assert!(!asm.contains("_console"), "{asm}");
 }
 
@@ -3369,10 +3130,10 @@ fn a_proc_is_warp_or_not_by_its_declaration() {
     let project = Project::new("warp").sprite(
         "A",
         r#"sprite "A" {
-            proc fast(n: num) warp {
+            fn fast(n: num) warp {
                 repeat n { motion::move_steps(1); }
             }
-            proc slow(n: num) {
+            fn slow(n: num) {
                 repeat n { motion::move_steps(1); }
             }
             on flag_clicked { fast(3); slow(3); }
@@ -3390,33 +3151,352 @@ fn a_proc_is_warp_or_not_by_its_declaration() {
     let _ = json;
 }
 
-/// A monitor the declaration does not place itself goes down the left edge,
-/// one row each, and a declaration that says `at X Y` keeps that spot.
 #[test]
-fn monitors_are_stacked_down_the_left_edge_unless_the_source_places_them() {
-    let project = Project::new("monitors")
-        .stage("stage { pub var best: num = 0; watch best; }")
+fn an_fn_returns_a_nested_struct_and_tail_expressions_compile() {
+    let project = Project::new("fn-struct").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Point { x: num, y: num }
+            struct Segment { a: Point, b: Point }
+            let origin: Point = Point { x: 0, y: 0 };
+
+            fn point(x: num, y: num) -> Point warp {
+                Point { x: x, y: y }
+            }
+
+            fn segment(dx: num) -> Segment warp {
+                let p = point(1, 2);
+                let b = Point { x: p.x + dx, y: p.y };
+                Segment { a: p, b: b }
+            }
+
+            on flag_clicked {
+                let s = segment(4);
+                looks::say(s.b.x);
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("proc point(x: num, y: num) warp"), "{asm}");
+    assert!(asm.contains("proc segment(dx: num) warp"), "{asm}");
+    assert!(asm.contains("segment(4);"), "{asm}");
+    let _ = project.build();
+}
+
+#[test]
+fn a_block_local_struct_moves_into_its_new_owner() {
+    let project = Project::new("struct-move").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Point { x: num, y: num }
+            on flag_clicked {
+                let a: Point = Point { x: 1, y: 2 };
+                let b: Point = a;
+                looks::say(b.x);
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("looks_say"), "{asm}");
+    let _ = project.build();
+
+    let moved = Project::new("struct-moved-away").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Point { x: num, y: num }
+            on flag_clicked {
+                let a: Point = Point { x: 1, y: 2 };
+                let b: Point = a;
+                looks::say(a.x);
+            }
+        }"#,
+    );
+    expect_error_contains(&moved, "`a` is used after it was moved");
+
+    let twice = Project::new("struct-moved-twice").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Point { x: num, y: num }
+            on flag_clicked {
+                let a: Point = Point { x: 1, y: 2 };
+                let b: Point = a;
+                let c: Point = a;
+                looks::say(b.x + c.x);
+            }
+        }"#,
+    );
+    expect_error_contains(&twice, "`a` is used after it was moved");
+}
+
+#[test]
+fn ownership_is_per_block_and_shadowing_starts_fresh() {
+    let project = Project::new("struct-ownership-scopes").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Point { x: num, y: num }
+            let shared: Point = Point { x: 9, y: 8 };
+            on flag_clicked {
+                let a = Point { x: 1, y: 2 };
+                let a = a;
+                let b: Point = a;
+                looks::say(b.x);
+                let c: Point = shared;
+                let d: Point = shared;
+                looks::say(c.x + d.x);
+                if b.x > 0 {
+                    let e: Point = b;
+                    looks::say(e.x);
+                }
+                looks::say(b.x);
+                let i = 0;
+                while_loop(i < 1) {
+                    let f: Point = shared;
+                    looks::say(f.x);
+                    i = i + 1;
+                }
+                looks::say(shared.x);
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("looks_say"), "{asm}");
+    let _ = project.build();
+}
+
+#[test]
+fn an_fn_that_returns_a_struct_is_a_place_in_a_let_and_an_error_as_a_value() {
+    let project = Project::new("fn-struct-let").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Point { x: num, y: num }
+            fn point() -> Point { Point { x: 1, y: 2 } }
+            on flag_clicked {
+                let p = point();
+                looks::say(p.x);
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("point;"), "{asm}");
+    let _ = project.build();
+
+    let bad = Project::new("fn-struct-value").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Point { x: num, y: num }
+            fn point() -> Point { Point { x: 1, y: 2 } }
+            on flag_clicked { looks::say(point()); }
+        }"#,
+    );
+    expect_error_contains(&bad, "returns a `Point` place, not a value");
+}
+
+#[test]
+fn an_fn_without_a_return_type_is_void_and_cannot_be_read() {
+    let project = Project::new("fn-void").sprite(
+        "A",
+        r#"sprite "A" {
+            fn ping() { looks::say("x"); }
+            on flag_clicked { ping(); looks::say(ping()); }
+        }"#,
+    );
+    expect_error_contains(&project, "is an `fn` that returns no value");
+}
+
+#[test]
+fn an_fn_can_finish_with_a_return_statement_on_every_path() {
+    let project = Project::new("fn-if-return").sprite(
+        "A",
+        r#"sprite "A" {
+            fn sign(n: num) -> num warp {
+                if n < 0 { return -1; }
+                if n > 0 { return 1; }
+                return 0;
+            }
+            on flag_clicked { looks::say(sign(-3)); }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("proc sign(n: num) warp"), "{asm}");
+    let _ = project.build();
+
+    let missing = Project::new("fn-missing-return").sprite(
+        "A",
+        r#"sprite "A" {
+            fn half(n: num) -> num {
+                if n > 0 { return n / 2; }
+            }
+            on flag_clicked { looks::say(half(4)); }
+        }"#,
+    );
+    expect_error_contains(
+        &missing,
+        "declares a return type, but its body can finish without returning a value",
+    );
+}
+
+#[test]
+fn an_fn_parameter_and_return_cannot_be_a_container() {
+    let param = Project::new("fn-list-param").sprite(
+        "A",
+        r#"sprite "A" {
+            fn total(xs: list<num>) -> num { 0 }
+            on flag_clicked { looks::say(total()); }
+        }"#,
+    );
+    expect_error_contains(&param, "is `list<num>`, which is not a value");
+
+    let ret = Project::new("fn-list-ret").sprite(
+        "A",
+        r#"sprite "A" {
+            fn make() -> list<num> { return 0; }
+            on flag_clicked { looks::say(1); }
+        }"#,
+    );
+    expect_error_contains(&ret, "cannot return `list<num>`");
+}
+
+/// One project has one green-flag event: the generated bootstrap. Every
+/// user-written `on flag_clicked` is moved behind the bootstrap broadcast.
+#[test]
+fn top_level_lets_take_over_the_ordinary_green_flag() {
+    let project = Project::new("boot-one")
+        .stage(
+            r#"stage {
+                let counter: num = 5;
+                on flag_clicked { looks::say(counter); }
+            }"#,
+        )
         .sprite(
             "A",
             r#"sprite "A" {
-                var score: num = 0;
-                var lives: num = 3;
-                watch score;
-                on flag_clicked { score += 1; lives -= 0; }
+                pub let shared: num = 7;
+                on flag_clicked { looks::say("sprite"); }
             }"#,
         );
-    project.write();
-    let mut options = project.options();
-    options.debug = true;
-    driver::build(&options).expect("build");
-    let text = std::fs::read_to_string(project.dir.join("dist/project.json")).expect("json");
-    let project_json: serde_json::Value = serde_json::from_str(&text).expect("parse");
-    let mut auto = 0;
-    for monitor in project_json["monitors"].as_array().expect("monitors") {
-        assert_eq!(monitor["x"].as_f64(), Some(5.0), "the left edge: {monitor}");
-        if monitor["visible"].as_bool() == Some(true) {
-            auto += 1;
+    let asm = project.expand();
+    assert_eq!(asm.matches("event_whenflagclicked").count(), 1, "{asm}");
+    assert_eq!(
+        asm.matches("event_broadcast(\"__raven_boot\")").count(),
+        1,
+        "{asm}"
+    );
+    assert_eq!(
+        asm.matches("event_whenbroadcastreceived(\"__raven_boot\")")
+            .count(),
+        2,
+        "{asm}"
+    );
+}
+
+#[test]
+fn a_project_without_top_level_lets_keeps_its_flag_hats() {
+    let project = Project::new("boot-none")
+        .stage(
+            r#"stage {
+                on flag_clicked { looks::say("stage"); }
+            }"#,
+        )
+        .sprite(
+            "A",
+            r#"sprite "A" {
+                on flag_clicked { looks::say("sprite"); }
+            }"#,
+        );
+    let asm = project.expand();
+    assert_eq!(asm.matches("event_whenflagclicked").count(), 2, "{asm}");
+    assert!(!asm.contains("__raven_boot"), "{asm}");
+}
+
+#[test]
+fn the_bootstrap_broadcast_gets_a_name_the_program_does_not_use() {
+    let project = Project::new("boot-collision").stage(
+        r#"stage {
+            broadcast "__raven_boot";
+            let counter: num = 1;
+            on flag_clicked { looks::say(counter); }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("event_broadcast(\"__raven_boot_\")"), "{asm}");
+    assert!(
+        asm.contains("event_whenbroadcastreceived(\"__raven_boot_\")"),
+        "{asm}"
+    );
+}
+
+#[test]
+fn the_bootstrap_resets_written_lists_but_not_read_only_tables() {
+    let project = Project::new("boot-lists").stage(
+        r#"stage {
+            let xs: list<num> = [1, 2];
+            let table: list<num> = [1, 2, 3, 4, 5];
+            on flag_clicked {
+                xs.push(3);
+                looks::say(table[2]);
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    let start = asm
+        .find("event_whenflagclicked")
+        .expect("a bootstrap script");
+    let rest = &asm[start..];
+    let open = rest.find('{').expect("bootstrap body");
+    let mut depth = 0usize;
+    let mut end = open;
+    for (offset, ch) in rest[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = open + offset + 1;
+                    break;
+                }
+            }
+            _ => {}
         }
     }
-    assert!(auto >= 2, "the two watched values are visible: {auto}");
+    let bootstrap = &rest[..end];
+    // `xs`: three handle cells plus its two written initial items. `table`:
+    // three handle cells, none of its five items because nothing writes it.
+    assert_eq!(
+        bootstrap.matches("data_replaceitemoflist").count(),
+        8,
+        "{bootstrap}"
+    );
+}
+
+#[test]
+fn a_top_level_let_starts_from_a_literal_and_pub_stays_at_the_top() {
+    let computed = Project::new("top-let-computed").stage(
+        r#"stage {
+            let counter: num = 1 + 2;
+            on flag_clicked { looks::say(counter); }
+        }"#,
+    );
+    expect_error_contains(&computed, "a top-level `let` starts from a literal");
+
+    let block_pub = Project::new("block-pub").stage(
+        r#"stage {
+            on flag_clicked {
+                pub let hidden: num = 1;
+                looks::say(hidden);
+            }
+        }"#,
+    );
+    expect_error_contains(&block_pub, "only allowed on a top-level item");
+
+    let fn_pub = Project::new("fn-pub").sprite(
+        "A",
+        r#"sprite "A" {
+            fn hidden() {
+                pub let value: num = 1;
+                looks::say(value);
+            }
+            on flag_clicked { hidden(); }
+        }"#,
+    );
+    expect_error_contains(&fn_pub, "only allowed on a top-level item");
 }

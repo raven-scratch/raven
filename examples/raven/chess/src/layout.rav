@@ -25,8 +25,8 @@ pub const BOARD_CX: num = -78;
 pub const PANEL: num = 153;
 
 /// The x of a file's centre, and the y of a rank's centre.
-pub fn col_x(c: num) -> num { LEFT + c * SQUARE }
-pub fn row_y(r: num) -> num { BOTTOM + r * SQUARE }
+pub fn col_x(c: num) -> num warp { LEFT + c * SQUARE }
+pub fn row_y(r: num) -> num warp { BOTTOM + r * SQUARE }
 
 /// The panel's rows, from the top down: one player's card, the pieces they have
 /// taken and their score of them, then the evaluation, the last moves, the

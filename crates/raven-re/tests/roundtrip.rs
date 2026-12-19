@@ -134,6 +134,26 @@ fn write(root: &Path, relative: &str, text: &str) {
     std::fs::write(&path, text).expect("write a file");
 }
 
+/// One 16-bit mono sample at 8000 Hz, enough for the sound loader to read.
+fn wav_bytes() -> Vec<u8> {
+    let data: &[u8] = &[0, 0];
+    let mut bytes = Vec::new();
+    bytes.extend(b"RIFF");
+    bytes.extend((36 + data.len() as u32).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16u32.to_le_bytes());
+    bytes.extend(1u16.to_le_bytes());
+    bytes.extend(1u16.to_le_bytes());
+    bytes.extend(8000u32.to_le_bytes());
+    bytes.extend(16000u32.to_le_bytes());
+    bytes.extend(2u16.to_le_bytes());
+    bytes.extend(16u16.to_le_bytes());
+    bytes.extend(b"data");
+    bytes.extend((data.len() as u32).to_le_bytes());
+    bytes.extend(data);
+    bytes
+}
+
 /// Pack a compiled project, assets included, into the `.sb3` bytes Scratch reads.
 fn pack(output: &raven_asm::compile::BuildOutput) -> Vec<u8> {
     let mut zip = ZipWriter::new();
@@ -193,6 +213,192 @@ fn a_reversed_project_rebuilds_the_same_project() {
         before, after,
         "the reversed project is not the project it came from"
     );
+}
+
+#[test]
+fn target_state_and_custom_proccode_survive_a_round_trip() {
+    let original = scratch_dir("state-source");
+    write(
+        &original,
+        "raven-asm.toml",
+        "[project]\nname = \"state\"\n\n[targets]\nstage = \"src/stage.rasm\"\nsprites = [\"src/sprites/player.rasm\"]\n",
+    );
+    write(
+        &original,
+        "src/stage.rasm",
+        r#"stage {
+    costume "backdrop1" = "assets/backdrop.svg";
+    state {
+        tempo = 140;
+        videoTransparency = 25;
+        videoState = "on";
+        volume = 70;
+    }
+}
+"#,
+    );
+    write(
+        &original,
+        "src/sprites/player.rasm",
+        r#"sprite "Player" {
+    costume "logo" = "assets/logo.svg";
+    state {
+        x = -12.5;
+        y = 30;
+        visible = false;
+        size = 75;
+        direction = 45;
+        draggable = true;
+        rotationStyle = "left-right";
+    }
+
+    proc move(steps: num) proccode "walk %n paces" {
+        motion_movesteps(argument_reporter_string_number("steps"));
+    }
+
+    event_whenflagclicked {
+        move(5);
+    }
+}
+"#,
+    );
+    write(&original, "assets/backdrop.svg", BACKDROP_SVG);
+    write(&original, "assets/logo.svg", LOGO_SVG);
+
+    let output = raven_asm::compile::build(&original.join("raven-asm.toml"))
+        .expect("the state fixture compiles");
+    let reversed = scratch_dir("state-reversed");
+    let decompiled = decompile(&pack(&output), "state").expect("reverse");
+    let stage = &decompiled
+        .files
+        .iter()
+        .find(|(path, _)| path.ends_with("stage.rasm"))
+        .expect("stage file")
+        .1;
+    let stage = String::from_utf8_lossy(stage);
+    assert!(stage.contains("tempo = 140;"), "{stage}");
+    assert!(stage.contains("videoState = \"on\";"), "{stage}");
+    let sprite = &decompiled
+        .files
+        .iter()
+        .find(|(path, _)| path.ends_with("player.rasm"))
+        .expect("sprite file")
+        .1;
+    let sprite = String::from_utf8_lossy(sprite);
+    assert!(sprite.contains("x = -12.5;"), "{sprite}");
+    assert!(
+        sprite.contains("rotationStyle = \"left-right\";"),
+        "{sprite}"
+    );
+    assert!(sprite.contains("proccode \"walk %n paces\""), "{sprite}");
+
+    write_decompiled(&decompiled, &reversed);
+    let rebuilt = raven_asm::compile::build(&reversed.join("raven-asm.toml"))
+        .expect("the reversed project compiles");
+    let before = serde_json::to_value(&output.project).expect("serialize");
+    let after = serde_json::to_value(&rebuilt.project).expect("serialize");
+    let target = |json: &Value, name: &str| {
+        json["targets"]
+            .as_array()
+            .expect("targets")
+            .iter()
+            .find(|target| target["name"] == name)
+            .expect("target")
+            .clone()
+    };
+    let stage_before = target(&before, "Stage");
+    let stage_after = target(&after, "Stage");
+    for key in ["tempo", "videoTransparency", "videoState", "volume"] {
+        assert_eq!(stage_before[key], stage_after[key], "stage `{key}`");
+    }
+    let sprite_before = target(&before, "Player");
+    let sprite_after = target(&after, "Player");
+    for key in [
+        "x",
+        "y",
+        "visible",
+        "size",
+        "direction",
+        "draggable",
+        "rotationStyle",
+    ] {
+        assert_eq!(sprite_before[key], sprite_after[key], "sprite `{key}`");
+    }
+    let labels = |json: &Value| {
+        json["targets"]
+            .as_array()
+            .expect("targets")
+            .iter()
+            .flat_map(|target| target["blocks"].as_object().expect("blocks").values())
+            .filter_map(|block| block.pointer("/mutation/proccode").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(labels(&before), labels(&after), "custom labels");
+}
+
+#[test]
+fn asset_metadata_survives_a_round_trip() {
+    let original = scratch_dir("asset-metadata-source");
+    write(
+        &original,
+        "raven-asm.toml",
+        "[project]\nname = \"assets\"\n\n[targets]\nstage = \"src/stage.rasm\"\nsprites = []\n",
+    );
+    write(
+        &original,
+        "src/stage.rasm",
+        r#"stage {
+    costume "backdrop1" = "assets/backdrop.svg" bitmapResolution 2;
+    sound "beep" = "assets/beep.wav" format "adpcm" rate 22050 sampleCount 4410;
+
+    event_whenflagclicked {
+        looks_switchbackdropto("backdrop1");
+    }
+}
+"#,
+    );
+    write(&original, "assets/backdrop.svg", BACKDROP_SVG);
+    std::fs::write(original.join("assets/beep.wav"), wav_bytes()).expect("write the wav");
+
+    let output = raven_asm::compile::build(&original.join("raven-asm.toml"))
+        .expect("the asset fixture compiles");
+    let reversed = scratch_dir("asset-metadata-reversed");
+    let decompiled = decompile(&pack(&output), "assets").expect("reverse");
+    let stage = &decompiled
+        .files
+        .iter()
+        .find(|(path, _)| path.ends_with("stage.rasm"))
+        .expect("stage file")
+        .1;
+    let stage = String::from_utf8_lossy(stage);
+    assert!(stage.contains("bitmapResolution 2"), "{stage}");
+    assert!(
+        stage.contains("format \"adpcm\" rate 22050 sampleCount 4410"),
+        "{stage}"
+    );
+
+    write_decompiled(&decompiled, &reversed);
+    let rebuilt = raven_asm::compile::build(&reversed.join("raven-asm.toml"))
+        .expect("the reversed project compiles");
+    let before = serde_json::to_value(&output.project).expect("serialize");
+    let after = serde_json::to_value(&rebuilt.project).expect("serialize");
+    let stage_before = &before["targets"][0];
+    let stage_after = &after["targets"][0];
+    assert_eq!(
+        stage_before["costumes"][0]["bitmapResolution"],
+        serde_json::json!(2)
+    );
+    assert_eq!(
+        stage_before["costumes"][0]["bitmapResolution"],
+        stage_after["costumes"][0]["bitmapResolution"]
+    );
+    for key in ["format", "rate", "sampleCount"] {
+        assert_eq!(
+            stage_before["sounds"][0][key], stage_after["sounds"][0][key],
+            "sound `{key}`"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

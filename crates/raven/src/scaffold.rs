@@ -142,13 +142,13 @@ raven build --debug   # also dist/asm/ (the raven-asm) and dist/project.json
 raven expand          # print the raven-asm this lowers to
 ```
 
-Open `dist/{name}.sb3` in the Scratch editor or TurboWarp and click the green
+Open `dist/{name}.sb3` in the Scratch editor and click the green
 flag. The guide is at https://raven-scratch.github.io/raven/raven/.
 
-There is no Scratch variable in this project: a `var` or a `let` is a cell of the
+There is no Scratch variable in this project: a top-level or block `let` is a cell of the
 project's one `_vms` list, addressed by a constant index that `raven expand`
-prints. To store a declaration in a real Scratch variable or list instead,
-write `@scratch_global` or `@scratch_sprite` on the line above it.
+prints, and growable lists live in `_heap`. There is no Scratch-variable escape
+hatch; the VMS is the only place raven keeps state.
 "#
     )
 }
@@ -156,10 +156,8 @@ write `@scratch_global` or `@scratch_sprite` on the line above it.
 fn stage() -> String {
     r#"// The stage: the backdrop, and anything that belongs to the whole project.
 //
-// There are no Scratch variables in a raven project. A `var` declared here is
+// There are no Scratch variables in a raven project. A `let` declared here is
 // one cell of `_vms`, the one arena the stage declares and every target shares.
-// Writing `@scratch_global` on the line above a `var` stores it in a real
-// Scratch variable instead.
 
 stage {
     costume "backdrop1" = "assets/backdrop1.svg";
@@ -211,7 +209,7 @@ fn module() -> String {
 pub const GREETING: str = "Hello, world!";
 
 // Say `message`, pause, and say it again.
-pub proc greet(message: str) {
+pub fn greet(message: str) {
     looks::say_for_secs(message, 1);
     control::wait(0.5);
     looks::say_for_secs(message, 1);
@@ -290,7 +288,7 @@ mod tests {
         assert!(sprite.contains("use lib::greeting::{greet, GREETING};"));
         assert!(sprite.contains("greet(GREETING);"));
         let module = contents(&files, "src/lib/greeting.rav");
-        assert!(module.contains("pub proc greet(message: str)"));
+        assert!(module.contains("pub fn greet(message: str)"));
         assert!(module.contains("pub const GREETING"));
     }
 

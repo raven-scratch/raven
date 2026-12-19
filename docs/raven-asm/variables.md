@@ -66,8 +66,7 @@ error: unknown variable `secret`
 ```
 
 **Shadowing is rejected.** A sprite may not declare a variable with the same name
-as a global, even though Scratch permits it — two variables with one name is a
-bug waiting to happen:
+as a global, so a name identifies one variable unambiguously:
 
 ```
 error: `shared` is already a global variable, so this one would shadow it
@@ -75,8 +74,8 @@ error: `shared` is already a global variable, so this one would shadow it
   = note: rename one of them, or drop `var` here and use the global
 ```
 
-Project-wide names must also be unique across files, so `global var dup` in two
-files is an error rather than a silent merge.
+Project-wide names must be unique across files; `global var dup` in two files is
+an error.
 
 ## Variables
 

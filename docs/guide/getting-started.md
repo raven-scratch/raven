@@ -1,12 +1,12 @@
 # Getting started
 
-The repository is a Cargo workspace with four crates. `raven-asm` is the
-assembly-level compiler; `raven` is the high-level language on top of it, and
-`raven-re` reads a `.sb3` back into raven-asm. They all work today — the
-difference is how much you want to write by hand, and in which direction you are
-travelling.
+This walkthrough creates a Scratch 3 project with the raven tools, builds it,
+opens the result in Scratch and shows how the same project looks in raven-asm,
+raven and the reverse compiler raven-re.
 
 ## Install
+
+The repository is a Cargo workspace.
 
 ```sh
 git clone https://github.com/raven-scratch/raven
@@ -14,62 +14,63 @@ cd raven
 cargo install --path crates/raven-asm
 cargo install --path crates/raven
 cargo install --path crates/raven-re
+cargo install --path crates/raven-opt
 ```
 
-That puts `raven-asm`, `raven` and `raven-re` on your `PATH`. During development
-you can also run any of them straight from the checkout with
-`cargo run -p raven-asm -- <command>`, `cargo run -p raven -- <command>` or
-`cargo run -p raven-re -- <command>`.
+The commands can also be run from the checkout:
 
-## Create a project
+```sh
+cargo run -p raven-asm -- <command>
+cargo run -p raven -- <command>
+cargo run -p raven-re -- <command>
+cargo run -p raven-opt -- <command>
+```
+
+## Create a raven-asm project
 
 ```sh
 raven-asm new hello
 cd hello
 ```
 
-`raven-asm new` writes a complete, working project. It has no code in it yet:
+`raven-asm new` creates a project with a manifest, a stage file, one sprite and
+two small SVG costumes:
 
-```
+```text
 hello/
-├── raven-asm.toml             the project manifest
-├── .gitignore                 ignores dist/
+├── raven-asm.toml
+├── .gitignore
 ├── README.md
 ├── src/
-│   ├── stage.rasm             the stage: backdrops, globals, broadcasts
+│   ├── stage.rasm
 │   └── sprites/
-│       └── sprite1.rasm       one file per sprite
+│       └── sprite1.rasm
 └── assets/
     ├── backdrop1.svg
-    └── logo.svg               the raven-asm logo, worn by the sprite
+    └── logo.svg
 ```
 
-## Build it
+## Build and open
 
 ```sh
 raven-asm build
 ```
 
-```
-    Finished dist/hello.sb3 (3404 bytes)
-             2 target(s), 0 block(s), 2 asset(s), 0 monitor(s)
-```
+The output is `dist/hello.sb3`. Load it in the [Scratch editor](https://scratch.mit.edu/projects/editor/)
+with File ▸ Load from your computer, or in the Scratch player. The project has a
+stage backdrop and one sprite wearing the logo costume.
 
-Open `dist/hello.sb3` in the [Scratch editor](https://scratch.mit.edu/projects/editor/)
-(File ▸ Load from your computer), in TurboWarp, or in any other compatible
-player. There is a stage with a backdrop, and a sprite wearing the logo.
-
-Useful variations:
+Other commands:
 
 ```sh
-raven-asm check                      # parse and validate, write nothing
-raven-asm build --debug              # also write dist/project.json to read
-raven-asm clean                      # delete dist/
+raven-asm check        # parse and validate without writing files
+raven-asm build --debug  # also write dist/project.json
+raven-asm clean        # remove dist/
 ```
 
-## Your first edit
+## Add a script
 
-Open `src/sprites/sprite1.rasm`. It declares one thing and nothing else:
+Open `src/sprites/sprite1.rasm`:
 
 ```rasm
 sprite "Sprite1" {
@@ -77,12 +78,7 @@ sprite "Sprite1" {
 }
 ```
 
-Add a script inside the braces. This one is a hat and a `say for seconds`, which
-is two Scratch blocks and nothing else:
-
-<div class="cmp">
-<div class="cmp-col">
-<h4>raven-asm</h4>
+Add a green-flag script:
 
 ```rasm
 sprite "Sprite1" {
@@ -94,47 +90,17 @@ sprite "Sprite1" {
 }
 ```
 
-</div>
-<div class="cmp-col">
-<h4>Scratch</h4>
+Each statement names a Scratch block by its opcode. Every statement ends in a
+semicolon, and arguments follow the order shown in the
+[block reference](/reference/blocks). Strings and numbers keep the spelling you
+write; `2`, `2.0` and `2.00` are stored as written.
 
-<pre class="blocks" v-pre>
-when green flag clicked
-say [Hello, world!] for (2) seconds
-</pre>
+Build again and the sprite says "Hello, world!" for two seconds when the green
+flag is clicked.
 
-</div>
-</div>
+## Blocks with a body
 
-Four things to notice:
-
-1. Every statement ends with `;` and names a Scratch block by its **opcode**.
-   `event_whenflagclicked` is the "when green flag clicked" hat, and
-   `looks_sayforsecs` is "say … for … seconds".
-2. Arguments are positional and stay in the order the Scratch block reads them:
-   the message first, then the seconds.
-3. Strings, numbers and `true`/`false` are written literally. Numbers keep the
-   spelling you give them, so `2`, `2.0` and `2.00` all stay as written.
-4. There is no `fn`, no `let`, no `if`, no `+`. Every line is one block. See
-   [Why no syntax sugar](/raven-asm/design) for what that buys you, and
-   [Syntax](/raven-asm/syntax) for the full grammar.
-
-Try changing the message and the duration, then rebuild:
-
-```rasm
-looks_sayforsecs("Hello, Scratch!", 3);
-```
-
-Run `raven-asm check` first if you want to catch typos without writing a file.
-
-## Making it move
-
-Two more blocks give the sprite something to do. Add them inside the hat, and
-give the sprite a starting position and direction:
-
-<div class="cmp">
-<div class="cmp-col">
-<h4>raven-asm</h4>
+A block with a Scratch `SUBSTACK` takes a block in braces:
 
 ```rasm
 sprite "Sprite1" {
@@ -151,32 +117,37 @@ sprite "Sprite1" {
 }
 ```
 
-</div>
-<div class="cmp-col">
-<h4>Scratch</h4>
+This is the same as the Scratch blocks:
 
-<pre class="blocks" v-pre>
+```text
 when green flag clicked
 go to x: (-100) y: (0)
 point in direction (90)
 repeat (10)
     move (20) steps
     say [Wheee!] for (0.2) seconds
-</pre>
+```
 
-</div>
-</div>
+## Target state
 
-Note the two shapes of statement: `motion_gotoxy(-100, 0);` ends in a semicolon,
-while `control_repeat(10) { … }` takes a body in braces because the Scratch block
-has a `SUBSTACK` input. `repeat`, `forever`, `if` and `if … else` are the blocks
-that do; nothing else is.
+Scratch stores a sprite's starting position, direction, size, visibility and
+rotation style beside its blocks. In raven-asm these are written in a `state`
+item:
+
+```rasm
+sprite "Sprite1" {
+    state { visible = true; x = -100; y = 0; direction = 90; }
+    costume "logo" = "assets/logo.svg";
+}
+```
+
+Omitted keys keep Scratch's defaults. See [raven-asm syntax](/raven-asm/syntax)
+for the complete list.
 
 ## The same project in raven
 
-Once writing `control_if(operator_gt(motion_xposition(), 100)) { … }` gets tiring,
-the other half of the repository exists. `raven new` writes a project that says
-hello, which is the smallest thing that proves the whole chain works:
+`raven new` creates a project in the higher-level language. Its default script
+says hello:
 
 ```rav
 // src/sprites/sprite1.rav
@@ -191,21 +162,24 @@ sprite "Sprite1" {
 ```
 
 ```sh
-raven new hello    # a project in raven
+raven new hello
 cd hello
 raven check
-raven build        # dist/hello.sb3
-raven expand       # the raven-asm it became
+raven build
+raven expand
 ```
 
-And `raven new hello --with-module` puts the greeting in a module, so the two
-files show how `use` and `pub` work:
+`raven expand` prints the raven-asm source produced from the raven source.
+`raven build` writes `dist/hello.sb3`.
+
+`raven new hello --with-module` also creates a module and shows how `use` and
+`pub` work:
 
 ```rav
 // src/lib/greeting.rav
 pub const GREETING: str = "Hello, world!";
 
-pub proc greet(message: str) {
+pub fn greet(message: str) {
     looks::say_for_secs(message, 1);
     control::wait(0.5);
     looks::say_for_secs(message, 1);
@@ -225,41 +199,33 @@ sprite "Sprite1" {
 }
 ```
 
-`raven expand` is the part worth looking at first: it prints exactly the
-raven-asm those programs lower to, so you never have to take the sugar on faith.
-
-Everything else the language can do — the standard library, lists and maps,
-structs, `watch`, the console, `warp` — is described in the rest of this guide,
-and `raven expand` prints the cost of any construct you write. For a language
-reference written for a machine reader, run `raven explain`; see
-[For LLMs](/guide/for-llms).
+The rest of the raven documentation covers the standard library, lists, maps,
+structs, modules, macros, functions, `warp` and calls. `raven expand`
+shows the raven-asm for any program, and `raven explain` prints a
+machine-readable language reference.
 
 ## Reading a project back
 
-The chain reverses. `raven-re` reads a `.sb3` and writes the raven-asm project
-that reproduces it — which is what the one-block rule buys you:
+`raven-re` reads a Scratch 3 `.sb3` and writes an equivalent raven-asm project:
 
 ```sh
 raven-re dist/hello.sb3 --output hello-asm
 cd hello-asm
-raven-asm check        # the source is valid raven-asm
-raven-asm build        # and it compiles back to the same project
+raven-asm check
+raven-asm build
 ```
 
-The output is an ordinary project: `raven-asm.toml`, `src/stage.rasm`, one file
-per sprite, and every costume and sound under `assets/`. A project that is not
-vanilla Scratch 3 — one that uses a TurboWarp-only block, a foreign extension or
-a `TurboWarp` agent string — is refused by name, and a name Scratch allows but
-raven-asm does not is encoded rather than renamed away. See
-[What is raven-re?](/raven-re/).
+The output contains `raven-asm.toml`, `src/stage.rasm`, a file per sprite and
+every costume and sound under `assets/`. Projects using blocks outside vanilla
+Scratch 3 or unsupported extensions are rejected; data that raven-asm does not
+represent is reported as a warning. See [raven-re](/raven-re/).
 
-## Where to go next
+## Next steps
 
-* [Project structure](/raven-asm/project-structure) — what each file is for.
-* [Syntax](/raven-asm/syntax) — the complete grammar on one page.
-* [Blocks and Scratch](/raven-asm/blocks) — how statements map onto Scratch.
-* [What is raven?](/raven/) — the other language, and what it adds.
-* [Design laws](/raven/design) — what that language is not allowed to do.
-* [From raven to Scratch](/raven/lowering) — the cost of every construct.
-* [What is raven-re?](/raven-re/) — the same chain, read backwards.
-* [Block reference](/reference/blocks) — everything you can write.
+* [Project structure](/raven-asm/project-structure) — manifest, target files and modules.
+* [raven-asm syntax](/raven-asm/syntax) — the complete grammar.
+* [Blocks and Scratch](/raven-asm/blocks) — how statements map onto blocks.
+* [raven language](/raven/) — syntax, types and the memory layout.
+* [Lowering](/raven/lowering) — how raven constructs become raven-asm.
+* [raven-re](/raven-re/) — the reverse direction.
+* [Block reference](/reference/blocks) — every block in the catalog.

@@ -86,7 +86,7 @@ you write it.
 
 ## Paths
 
-There are two path rules, and they are both "obvious" once you have seen them:
+The path rules are:
 
 * Paths in `raven-asm.toml` are relative to `raven-asm.toml`.
 * Asset paths in `costume` and `sound` declarations are relative to the

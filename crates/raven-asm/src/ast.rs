@@ -63,6 +63,33 @@ pub struct TargetDecl {
     pub items: Vec<Item>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum StateValue {
+    Number(f64),
+    Str(String),
+    Bool(bool),
+    Null,
+}
+
+#[derive(Clone, Debug)]
+pub struct StateEntry {
+    pub key: String,
+    pub value: StateValue,
+    pub pos: Pos,
+}
+
+/// A target's initial state, written as a `state { key = value; ... }` item.
+///
+/// Scratch keeps these values in `project.json` outside the block graph. They
+/// are part of the project's observable behaviour, so raven-asm spells them
+/// explicitly instead of dropping a project's starting position or stage
+/// settings during a round trip.
+#[derive(Clone, Debug)]
+pub struct StateDecl {
+    pub entries: Vec<StateEntry>,
+    pub pos: Pos,
+}
+
 #[derive(Clone, Debug)]
 pub enum Item {
     Var(VarDecl),
@@ -72,6 +99,7 @@ pub enum Item {
     Sound(SoundDecl),
     Proc(ProcDecl),
     Stmt(Stmt),
+    State(StateDecl),
 }
 
 impl Item {
@@ -84,6 +112,7 @@ impl Item {
             Item::Sound(s) => s.pos,
             Item::Proc(p) => p.pos,
             Item::Stmt(s) => s.pos,
+            Item::State(s) => s.pos,
         }
     }
 
@@ -96,6 +125,7 @@ impl Item {
             Item::Sound(_) => "sound",
             Item::Proc(_) => "procedure",
             Item::Stmt(_) => "block",
+            Item::State(_) => "state block",
         }
     }
 }
@@ -169,6 +199,9 @@ pub struct CostumeDecl {
     pub path: String,
     /// Explicit rotation centre in costume pixels, when given with `center x y`.
     pub center: Option<(f64, f64)>,
+    /// Scratch's `bitmapResolution`: 1 for a costume in stage units, 2 for a
+    /// bitmap drawn at half scale. `None` means Scratch's default of 1.
+    pub bitmap_resolution: Option<u32>,
     pub pos: Pos,
     pub path_pos: Pos,
 }
@@ -177,6 +210,12 @@ pub struct CostumeDecl {
 pub struct SoundDecl {
     pub name: String,
     pub path: String,
+    /// Scratch's `format` field. `None` means the empty string Scratch writes.
+    pub format: Option<String>,
+    /// Scratch's `rate` field. `None` lets the compiler read it from a WAV.
+    pub rate: Option<u32>,
+    /// Scratch's `sampleCount` field. `None` lets the compiler read it from a WAV.
+    pub sample_count: Option<u32>,
     pub pos: Pos,
     pub path_pos: Pos,
 }
@@ -221,6 +260,9 @@ pub struct Param {
 pub struct ProcDecl {
     pub name: String,
     pub params: Vec<Param>,
+    /// An explicit Scratch custom-block label. When absent the label is the
+    /// procedure name followed by one placeholder per parameter.
+    pub proccode: Option<String>,
     /// `proc name(...) warp { }` — the custom block runs without screen refresh.
     pub warp: bool,
     pub body: Vec<Stmt>,

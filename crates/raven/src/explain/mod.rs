@@ -167,7 +167,7 @@ pub const PAGES: &[Page] = &[
         id: "memory",
         group: "lang",
         title: "The memory model",
-        summary: "_vms, _heap, _stackN, _console, what a cell is, watch, decorators",
+        summary: "_vms, _heap, what a cell is, and the fixed VMS boundary",
         body: Body::Fixed(lang::MEMORY),
     },
     Page {
@@ -180,7 +180,7 @@ pub const PAGES: &[Page] = &[
     Page {
         id: "macros",
         group: "lang",
-        title: "Macros, fn and proc",
+        title: "Macros and fn",
         summary: "the one expansion mechanism, its parameters, and its limits",
         body: Body::Fixed(lang::MACROS),
     },
@@ -361,7 +361,7 @@ pub const PAGES: &[Page] = &[
         id: "docs/raven/std",
         group: "guide",
         title: "The standard library",
-        summary: "the rules, the console, extensions, and the refused blocks",
+        summary: "qualified calls, extensions, menus, and the refused blocks",
         body: Body::Fixed(guide::RAVEN_STD),
     },
     Page {

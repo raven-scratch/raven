@@ -19,9 +19,8 @@ global variables and the project's broadcast messages.
 
 ## Modules
 
-Scratch custom blocks belong to one target, so the same procedure cannot be
-"shared" at runtime. raven-asm solves this the only way a compiler can: it copies
-the definition into every target that asks for it.
+Scratch custom blocks belong to one target, so a procedure is not shared at
+runtime. raven-asm copies the definition into every target that uses it.
 
 A module is a file with no target:
 
@@ -62,14 +61,10 @@ sprite "Player" {
 `use` the same module, each gets its own copy — which is exactly what the
 Scratch editor would contain if you had dragged the blocks into both.
 
-::: warning `use` is inclusion, not import
-It is worth being precise, because the syntax is Rust's but the semantics are
-not. Rust's `use` binds a *name* to an item that exists once, in one place.
-raven-asm's `use` **copies** the module's procedures into each target, because a
-Scratch custom block belongs to exactly one target and there is no way to share
-one. Think `#include`, or a template instantiation, rather than `use crate::…`.
-
-That is the entire reason the next section exists.
+::: info Inclusion
+raven-asm's `use` includes module contents in the importing file. A procedure
+from a module becomes a separate custom block in each target that uses it. Use
+`global var` and `global list` for state that should be shared across targets.
 :::
 
 ## Module state
@@ -90,8 +85,8 @@ proc record(turns: num) {
 }
 ```
 
-`runs` and `run_log` land on the stage, and every sprite that uses `stats.rasm`
-binds to the same two variables. One module, one meaning.
+`runs` and `run_log` are placed on the stage, and every sprite that uses
+`stats.rasm` refers to the same two variables.
 
 Compare this with a procedure that reaches for a name it does not declare:
 
@@ -101,16 +96,12 @@ proc note_local() {
 }
 ```
 
-`per_painter` is not declared here. It resolves against whichever target pulled
-the module in, so it is `painter.rasm`'s business to declare it. If a different
-sprite used this module without declaring the name, that sprite would get an
-error pointing at the line above.
+`per_painter` is not declared here. It is resolved in the target that includes
+the module, so `painter.rasm` must declare it. If another sprite uses the module
+without declaring the name, that sprite gets an error pointing at the line above.
 
-The two halves compose into a simple rule:
-
-> A module **declares** the state it wants to share, and **borrows** the state it
-> wants per sprite — and the sprite, not the module, decides what that borrowed
-> state is.
+In short, a module declares the state it shares and refers to state that the
+including target declares.
 
 ## Rules
 

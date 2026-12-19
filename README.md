@@ -22,16 +22,21 @@ raven source (.rav)  ──▶  raven-asm source (.rasm)  ──▶  project.jso
   statement is exactly one Scratch block*. No desugaring, no macros, no operator
   overloading, no implicit anything. If you write `motion_movesteps(10);`, the
   compiler writes one `motion_movesteps` block with `STEPS = 10` — nothing else.
+  It is a **lossless block-level representation of vanilla Scratch 3**: target
+  state, custom block labels, monitors, costume bitmap resolution and sound
+  metadata are written back unchanged; comments and generated IDs are the
+  documented boundary.
 * **raven** is the level above. It has `if`, `for`, `while`, `match`, operators,
   string interpolation, typed variables, `let`, `struct`s, `map`s, compile-time
   functions and a macro system — and compiles to raven-asm. Every convenience it
   adds is a macro or a keyword with a written lowering, and `raven expand` prints
-  the raven-asm it became. It declares **no Scratch variables a program can
-  name**: every value it stores is a cell of the
-  [virtual memory system](docs/raven/design.md), at a constant index, and the raw
-  name-at-run-time blocks are refused. The single exception is deliberate and
-  visible — `watch` declares one mirrored Scratch variable, so a cell can be read
-  on the stage.
+  the raven-asm it became. It declares **no Scratch variables at all**: every
+  value it stores is a cell of the [virtual memory system](docs/raven/design.md)
+  (`_vms`) or a growable run in `_heap`, at a constant index, and the raw
+  name-at-run-time blocks are refused. There is no watch, console, stack list or
+  decorator escape hatch. Standard-library calls are always qualified
+  (`motion::move_steps`), modules are explicit, and TurboWarp-only blocks and
+  extended keys are refused.
 
 The arrangement is deliberate. The interesting layer is allowed to exist because
 the boring layer underneath it cannot be surprised by it.
@@ -58,7 +63,7 @@ sprite "Player" {
 ```rav
 // raven: the same program, with the syntax a text file deserves
 sprite "Player" {
-    var score: num = 0;
+    let score: num = 0;
 
     on flag_clicked {
         forever {
@@ -83,7 +88,8 @@ raven-asm to disk so `raven-asm build` can produce the identical `.sb3`.
 | --- | --- | --- |
 | [`raven-scratch`](crates/raven-scratch) | The Scratch 3 domain model: the 150-block catalog, the `.sb3` container, deterministic identifiers, asset hashing, diagnostics. | — |
 | [`raven-asm`](crates/raven-asm) | The assembly-level language, its compiler, CLI, and the generated block reference. | `raven-scratch` |
-| [`raven`](crates/raven) | The high-level language and compiler. | `raven-scratch`, `raven-asm` |
+| [`raven-opt`](crates/raven-opt) | The raven-asm optimiser and block reporter, as a library and a CLI. | `raven-asm`, `raven-scratch` |
+| [`raven`](crates/raven) | The high-level language and compiler. | `raven-scratch`, `raven-asm`, `raven-opt` |
 | [`raven-re`](crates/raven-re) | The decompiler: a vanilla Scratch 3 `.sb3` back into raven-asm source. | `raven-scratch`, `raven-asm` |
 
 Dependencies only ever point right, so a front end cannot be surprised by the
@@ -114,8 +120,8 @@ raven-asm catalog         # every block raven-asm understands
 | --- | --- |
 | `raven-asm new <name>` | Create a project (`--here`, `--force`, `--with-module`). |
 | `raven-asm init [path]` | Scaffold into an existing directory (`--force`). |
-| `raven-asm build` | Compile to `dist/<name>.sb3` (`--debug`, `--strict`, `-m <manifest>`). |
-| `raven-asm check` | Validate without writing (`--strict`). |
+| `raven-asm build` | Compile to `dist/<name>.sb3` (`--debug`, `-m <manifest>`). |
+| `raven-asm check` | Validate without writing. |
 | `raven-asm clean` | Remove the output directory. |
 | `raven-asm catalog` | Print the block catalog (`--json`, `--markdown`, `-c, --category <text>`). |
 
@@ -137,10 +143,8 @@ cd my-game && raven-asm build
 A name Scratch allows but raven-asm does not — `"foo`, `< Perfect`, `a&b` — is
 replaced by `re_` followed by its UTF-8 bytes in hex, which is a pure function of
 the name, so the same file always reverses to the same source. What raven-asm has
-no syntax for at all — Scratch comments, costume `bitmapResolution`, monitors
-that watch a reporter — is reported as a warning and dropped.
-[`examples/raven-asm/zhcn`](examples/raven-asm/zhcn) is a real reversal: a 40,000-glyph
-pen-drawn Chinese engine, with its names encoded and its font list kept.
+no syntax for at all — Scratch comments and monitors that watch a reporter — is
+reported as a warning and dropped.
 
 And the high-level tool, which writes the same kind of project:
 
@@ -172,8 +176,14 @@ raven fmt --check         # canonical indentation, without writing
   and **Music** extensions. 150 blocks, listed in the
   [block reference](https://raven-scratch.github.io/raven/reference/blocks).
 * **Custom blocks** — `proc` definitions with string, number and boolean
-  parameters, including `warp`, and the exact `procedures_prototype` /
-  `procedures_call` mutations Scratch expects.
+  parameters, including `warp`, an explicit `proccode` when the original label
+  must be preserved, and the exact `procedures_prototype` / `procedures_call`
+  mutations Scratch expects.
+* **Target state and metadata** — `state { … }` carries position, size, visibility,
+  direction, rotation style, draggable, volume, current costume, tempo, video
+  state and text-to-speech language; `bitmapResolution`, `format`, `rate` and
+  `sampleCount` preserve asset records; monitors carry their placement, visibility
+  and mode.
 * **Multi-file projects** — one stage, any number of sprite files, and `use` for
   sharing procedure definitions. `use` is *inclusion*, not name import: a Scratch
   custom block belongs to one target, so the module is copied into each user.
@@ -183,7 +193,10 @@ raven fmt --check         # canonical indentation, without writing
   where it is declared, so a module can never mean two different things to two
   users. Monitor records are written too, so `data_showvariable` works.
 * **Assets** — SVG, PNG, JPG, BMP and GIF costumes; WAV and MP3 sounds, hashed
-  and packed for you, with rotation centres worked out from the image.
+  and packed for you, with rotation centres worked out from the image. Asset
+  metadata is written in braces — `center`, `bitmapResolution`, `format`, `rate`,
+  `sampleCount` — and `costume ["a", "b"] = ["a.svg", "b.svg"];` expands a bulk
+  declaration in order.
 * **Reproducible builds** — identifiers are derived deterministically and the ZIP
   timestamp is pinned, so the same source always produces the same bytes.
 * **Reversible output** — because one statement is one block, `raven-re` reads a
@@ -205,39 +218,48 @@ is the contract. It is implemented — `raven build` writes a working `.sb3`:
   a cell, a list or a map like any other value; Scratch has no `true`/`false`
   block, so a literal is the constant comparison `<1 = 1>` and a stored boolean is
   read back as `<value = "true">`.
-* **The virtual memory system** — every `var`, `let`, `for` counter and returned
-  value is a cell addressed by a constant index the compiler picks, and the
-  memory is **dynamic**: a script's block-scoped cells live on its own stack
-  (`_stack1`, `_stack2`, …), pushed when their declaration runs and popped when
-  their block ends, while `var`s and procedure frames live in the project's one
-  arena, `_vms`, declared on the stage with one item per cell. There is no
-  per-sprite arena: a cell index means the same thing in every target. A program
-  cannot name a Scratch variable or list — the blocks that do are refused with an
-  explanation — and the only Scratch variables or lists a project gets are the
-  mirror `watch` asks for and the ones a `@scratch_global` or `@scratch_sprite`
-  decorator names on purpose. A `struct` is a *place*: a fixed frame of cells, so
-  `line.to.x` is one block and cannot be copied. A `list<T>` is an owned **run of
-  cells** with a handle, and a `map<K, V>` is the same run holding alternating
-  keys and values; a run that grows lives in `_heap`, which is a list of its own
-  so that a large table cannot stop a growing list. Lists and maps are never
-  copied or passed — owned, like a `struct`, which is what lets their storage be
-  decided while compiling.
-* **`fn` and `macro`** — compile-time, hygienic, acyclic, and inlined at every
-  call site, so they cost nothing at run time.
-* **Returning `proc`s** — `proc f(a: num) -> num { return a + 1; }`. `return` is
-  a real `control_stop`, and the value travels through a printed `_vms` cell that
-  the call site reads back.
-* **A typed standard library** — all 150 catalog blocks, namespaced and typed,
+* **The virtual memory system** — `let` is the one variable declaration keyword;
+  top-level `let` declarations, block `let` bindings, `for` counters and returned
+  values are cells addressed by constant indices the compiler picks. A top-level
+  `let` takes a literal initializer and is reset once by the generated green-flag
+  bootstrap; user `on flag_clicked` scripts run after it through an internal
+  broadcast. `pub let` declares shared state, `pub` is top-level only, and
+  `const` is compile-time. The fixed part of state lives in the project's one
+  arena, `_vms`, declared on the stage with one item per cell; growable runs live
+  in `_heap`. There is no `_stackN`, `_console`, watch, decorator or per-sprite
+  arena: a cell index means the same thing in every target. A program cannot name
+  a Scratch variable or list — the blocks that do are refused with an
+  explanation. A `struct` is an owned place: a fixed frame of cells, so
+  `line.to.x` is one block. Lists and maps are owned places and are never copied
+  or passed; a `list<T>` is a **run of cells** with a handle, and a `map<K, V>`
+  is the same run holding alternating keys and values. A run that grows lives in
+  `_heap`, which is a list of its own so that a large table cannot stop a growing
+  list. Block-local struct bindings follow a move rule: assigning the whole
+  binding moves it, so using the source afterwards is an error, while top-level
+  and shared state and single-field reads remain usable.
+* **`macro`** — compile-time, hygienic, acyclic, and inlined at every call site,
+  so macros cost nothing at run time.
+* **`fn`** — the one run-time callable: scalar parameters, an optional `warp`
+  after the return type, optional return type (`num`, `str`, `bool` or a struct,
+  nested structs included), and `return`/tail expressions. A call is lowered to
+  one Scratch custom block plus printed `_vms` result cells or a result frame;
+  without a return type it is a procedure. `return` is a real `control_stop`; a
+  struct-returning call is a place, accepted in a `let`, `return`, or another
+  `fn`'s tail. Recursive `fn` definitions are rejected.
+* **An optimizer that runs** — `raven-opt` executes by default in `raven build`
+  (`--no-optimize` disables it): constant folding, literal branches, boolean
+  condition simplification, dead/empty control-flow removal, and inlining of
+  small safe local `fn` calls. The optimiser reports the blocks removed.
+* **A typed standard library** — every vanilla Scratch 3 catalog block, explicitly namespaced and typed,
   with dropdowns as enum types and a totality test that fails the build when the
   catalog gains a block the binding does not cover. The blocks that name a Scratch
   variable or list are bound only to be refused — they are the layer raven
-  compiles *to* — and each refusal says what to write instead. An unambiguous
-  block may also be called by its bare name.
-* **A console and watches** — console::log(x) appends one line to _console,
-  a Scratch list the stage declares only when something logs, and whose monitor
-  the developer shows when wanted. watch score;
-  puts a VMS cell on the stage: a Scratch variable whose monitor starts visible,
-  kept in step by every write to the cell.
+  compiles *to* — and each refusal says what to write instead. A bare
+  standard-library name is an error naming its module. TurboWarp-only blocks
+  remain in the catalog as `Extended` and are rejected by every tool.
+* **Modules** — `use path` imports public items into the file's namespace;
+  duplicate names and non-`pub` module declarations are diagnosed, never
+  resolved by shadowing.
 * **Visible cost** — `raven expand` prints the raven-asm; `raven build --debug`
   writes it to `dist/asm/` as a project `raven-asm` can build on its own, plus
   `dist/project.json`. A plain `raven build` writes the `.sb3` and nothing else.

@@ -24,38 +24,38 @@
 use net;
 
 /// 0 empty, 1..6 white pawn..king, 7..12 black, 99 the edge of the board.
-pub var board: list<num> = [];
-pub var side: num = 0;
+pub let board: list<num> = [];
+pub let side: num = 0;
 /// 1 white kingside, 2 white queenside, 4 black kingside, 8 black queenside.
-pub var castle: num = 0;
+pub let castle: num = 0;
 /// The cell a pawn steps onto when it takes en passant, or 0 for none.
-pub var ep: num = 0;
-pub var rule50: num = 0;
+pub let ep: num = 0;
+pub let rule50: num = 0;
 
 /// The last eight positions, 69 cells each: 64 board, then side, castling, en
 /// passant, the fifty move clock, and how often the position has repeated.
 /// `histn` is how many are filled and the oldest is where the game began.
-pub var hist: list<num> = [];
-pub var histn: num = 0;
+pub let hist: list<num> = [];
+pub let histn: num = 0;
 
 /// Every move that follows the piece rules, then the ones that leave the king
 /// safe. A move is a from cell, a to cell and a promotion kind, 0 for none.
-pub var mvf: list<num> = [];
-pub var mvt: list<num> = [];
-pub var mvp: list<num> = [];
-pub var nmv: num = 0;
-pub var okf: list<num> = [];
-pub var okt: list<num> = [];
-pub var okp: list<num> = [];
-pub var nok: num = 0;
+pub let mvf: list<num> = [];
+pub let mvt: list<num> = [];
+pub let mvp: list<num> = [];
+pub let nmv: num = 0;
+pub let okf: list<num> = [];
+pub let okt: list<num> = [];
+pub let okp: list<num> = [];
+pub let nok: num = 0;
 
 /// What `un_move` puts back: from, to, the piece captured, the piece that
 /// moved, the en passant cell, castling rights and the fifty move clock.
-pub var undo: list<num> = [];
+pub let undo: list<num> = [];
 /// Somewhere for `legal` to keep the caller's `undo` while it tries moves: a
 /// legality test moves the board and puts it back, and it would otherwise leave
 /// its own last move's record where the caller expects its own.
-pub var undok: list<num> = [];
+pub let undok: list<num> = [];
 
 /// The network. `b` is the biases of the bot being played and `w`, which
 /// `src/net.rav` writes out at its full length, is its weights: two lists
@@ -65,48 +65,48 @@ pub var undok: list<num> = [];
 /// `w` is not built by appending, because Scratch refuses to `add to list` past
 /// two hundred thousand items and this list is four times that. It is written
 /// out as a literal and overwritten in place instead.
-pub var b: list<num> = [];
+pub let b: list<num> = [];
 /// Which bot `w` and `b` hold, or -1 for none yet.
-pub var bot: num = -1;
+pub let bot: num = -1;
 /// The gain of each output channel of the layer being unpacked, which is one
 /// batch norm folded in.
-pub var gam: list<num> = [];
+pub let gam: list<num> = [];
 
 /// `planes` is the 112 plane input with its one cell border, and
 /// `bufl` is the value running through the tower. `bufl2` takes each layer's
 /// output and keeps the policy head; `bufv` is the value head's convolution.
-pub var planes: list<num> = [];
-pub var bufl: list<num> = [];
-pub var bufl2: list<num> = [];
+pub let planes: list<num> = [];
+pub let bufl: list<num> = [];
+pub let bufl2: list<num> = [];
 /// The shortcut. A block adds its result to the value it was given, and that
 /// value is gone from `bufl` by the time the second convolution is in `bufl2`,
 /// so it is kept here for the length of the block.
-pub var bufx: list<num> = [];
-pub var bufv: list<num> = [];
-pub var pool: list<num> = [];
-pub var fc1: list<num> = [];
-pub var fc2: list<num> = [];
-pub var hid: list<num> = [];
-pub var wdl: list<num> = [];
+pub let bufx: list<num> = [];
+pub let bufv: list<num> = [];
+pub let pool: list<num> = [];
+pub let fc1: list<num> = [];
+pub let fc2: list<num> = [];
+pub let hid: list<num> = [];
+pub let wdl: list<num> = [];
 
 /// The move the bot chose and the score the policy head gave it.
-pub var bestf: num = 0;
-pub var bestt: num = 0;
-pub var bestp: num = 0;
-pub var bestscore: num = 0;
+pub let bestf: num = 0;
+pub let bestt: num = 0;
+pub let bestp: num = 0;
+pub let bestscore: num = 0;
 
 /// One row per remaining ply, for the perft walk: the moves it still has to
 /// try, which one it is on, and how many leaves it has counted.
-pub var pf_from: list<num> = [];
-pub var pf_to: list<num> = [];
-pub var pf_promo: list<num> = [];
-pub var pf_n: list<num> = [];
-pub var pf_i: list<num> = [];
-pub var pf_total: list<num> = [];
+pub let pf_from: list<num> = [];
+pub let pf_to: list<num> = [];
+pub let pf_promo: list<num> = [];
+pub let pf_n: list<num> = [];
+pub let pf_i: list<num> = [];
+pub let pf_total: list<num> = [];
 /// Each ply keeps the undo record of the move that led into it. The board can
 /// only hold one at a time, and the walk needs the one belonging to the ply it
 /// is about to step back into, not the one the deepest move happened to leave.
-pub var pf_undo: list<num> = [];
+pub let pf_undo: list<num> = [];
 
 pub const WALL: num = 99;
 pub const SLOT: num = 69;
@@ -117,44 +117,44 @@ pub const MAXMOVE: num = 256;
 // Squares
 // ---------------------------------------------------------------------------
 
-pub fn cell(rank: num, file: num) -> num {
+pub fn cell(rank: num, file: num) -> num warp {
     (rank + 2) * 10 + file + 1
 }
 
 /// The Scratch item of a cell. A Scratch list counts from one and the cell
 /// numbering counts from zero, so every read and write of the board goes
 /// through this; a difference of two cells is the same either way.
-pub fn atc(c: num) -> num {
+pub fn atc(c: num) -> num warp {
     c + 1
 }
 
-pub fn rank_of(m: num) -> num {
+pub fn rank_of(m: num) -> num warp {
     floor(m / 10) - 2
 }
 
-pub fn file_of(m: num) -> num {
+pub fn file_of(m: num) -> num warp {
     m % 10 - 1
 }
 
 /// The 0..63 square of a mailbox cell, a1 = 0 and h8 = 63.
-pub fn sq64(m: num) -> num {
+pub fn sq64(m: num) -> num warp {
     (floor(m / 10) - 2) * 8 + m % 10 - 1
 }
 
 /// What was on rank 1 is on rank 8.
-pub fn flip64(s: num) -> num {
+pub fn flip64(s: num) -> num warp {
     (7 - floor(s / 8)) * 8 + s % 8
 }
 
-pub fn hasbit(value: num, bit: num) -> bool {
+pub fn hasbit(value: num, bit: num) -> bool warp {
     floor(value / bit) % 2 == 1
 }
 
-pub fn mine(piece: num, who: num) -> bool {
+pub fn mine(piece: num, who: num) -> bool warp {
     piece != 0 && piece != WALL && (piece <= 6) == (who == 0)
 }
 
-pub fn foe(piece: num, who: num) -> bool {
+pub fn foe(piece: num, who: num) -> bool warp {
     piece != 0 && piece != WALL && !mine(piece, who)
 }
 
@@ -165,7 +165,7 @@ pub fn foe(piece: num, who: num) -> bool {
 /// Give every list its size once and never grow it again: assigning past the
 /// end of a Scratch list costs five extra blocks, and every one of these has a
 /// size that is known before the game starts.
-pub proc setup() warp {
+pub fn setup() warp {
     board.clear();
     for i in 0..120 { board.push(0); }
     hist.clear();
@@ -227,7 +227,7 @@ pub proc setup() warp {
 }
 
 /// The 120 cell mailbox with only its edge filled in.
-pub proc blank() warp {
+pub fn blank() warp {
     for m in 0..120 {
         let row = floor(m / 10);
         let col = m % 10;
@@ -239,13 +239,13 @@ pub proc blank() warp {
     }
 }
 
-pub proc put(piece: num, rank: num, file: num) warp {
+pub fn put(piece: num, rank: num, file: num) warp {
     board[atc(cell(rank, file))] = piece;
 }
 
 /// Copy the position into history slot `k`, with the repetition count it was
 /// already known to have.
-pub proc save(k: num, reps: num) warp {
+pub fn save(k: num, reps: num) warp {
     let base = k * SLOT;
     for r in 0..8 {
         for f in 0..8 {
@@ -259,7 +259,7 @@ pub proc save(k: num, reps: num) warp {
     hist[base + 69] = reps;
 }
 
-pub proc start_board() warp {
+pub fn start_board() warp {
     blank();
     for f in 0..8 {
         put(1, 1, f);
@@ -290,11 +290,11 @@ pub proc start_board() warp {
 }
 
 /// Whether the position in slot `k` has `value` in the given field.
-pub proc slot_is(k: num, field: num, value: num) -> bool warp {
+pub fn slot_is(k: num, field: num, value: num) -> bool warp {
     return hist[k * SLOT + field + 64] == value;
 }
 
-pub proc slot_board_is(k: num) -> bool warp {
+pub fn slot_board_is(k: num) -> bool warp {
     let base = k * SLOT;
     for r in 0..8 {
         for f in 0..8 {
@@ -307,7 +307,7 @@ pub proc slot_board_is(k: num) -> bool warp {
 /// lc0's PositionHistory::ComputeLastMoveRepetitions: how often the position
 /// now on the board has occurred before, two plies at a time back to the last
 /// capture or pawn move.
-pub proc repetitions() -> num warp {
+pub fn repetitions() -> num warp {
     if rule50 < 4 { return 0; }
     let i = histn - 4;
     repeat_until i < 0 {
@@ -321,7 +321,7 @@ pub proc repetitions() -> num warp {
 }
 
 /// Remember the position the board is on now as the newest one.
-pub proc commit() warp {
+pub fn commit() warp {
     let reps = repetitions();
     if histn < SLOTS {
         save(histn, reps);
@@ -342,7 +342,7 @@ pub proc commit() warp {
 
 /// Walk from `m` in one direction; true when the first piece met is either of
 /// the two kinds given.
-pub proc ray(m: num, step: num, kind: num, queen: num) -> bool warp {
+pub fn ray(m: num, step: num, kind: num, queen: num) -> bool warp {
     let q = m + step;
     repeat_until board[atc(q)] != 0 {
         q += step;
@@ -353,7 +353,7 @@ pub proc ray(m: num, step: num, kind: num, queen: num) -> bool warp {
 
 /// Whether side `who` attacks the cell `m`. The piece standing on `m` does not
 /// matter: this is the question a king move and a legality test both ask.
-pub proc atk(m: num, who: num) -> bool warp {
+pub fn atk(m: num, who: num) -> bool warp {
     let pawn = 1;
     let knight = 2;
     let bishop = 3;
@@ -388,7 +388,7 @@ pub proc atk(m: num, who: num) -> bool warp {
     return false;
 }
 
-pub proc king_of(who: num) -> num warp {
+pub fn king_of(who: num) -> num warp {
     let target = 6;
     if who == 1 { target = 12; }
     for r in 0..8 {
@@ -399,7 +399,7 @@ pub proc king_of(who: num) -> num warp {
     return 0;
 }
 
-pub proc in_check(who: num) -> bool warp {
+pub fn in_check(who: num) -> bool warp {
     let k = king_of(who);
     if k == 0 { return false; }
     return atk(k, 1 - who);
@@ -409,14 +409,14 @@ pub proc in_check(who: num) -> bool warp {
 // Generating moves
 // ---------------------------------------------------------------------------
 
-pub proc add(f: num, t: num, p: num) warp {
+pub fn add(f: num, t: num, p: num) warp {
     nmv += 1;
     mvf[nmv] = f;
     mvt[nmv] = t;
     mvp[nmv] = p;
 }
 
-pub proc slide(m: num, step: num, who: num) warp {
+pub fn slide(m: num, step: num, who: num) warp {
     let q = m + step;
     repeat_until board[atc(q)] != 0 {
         add(m, q, 0);
@@ -425,7 +425,7 @@ pub proc slide(m: num, step: num, who: num) warp {
     if board[atc(q)] != WALL && !mine(board[atc(q)], who) { add(m, q, 0); }
 }
 
-pub proc leaps(m: num, who: num) warp {
+pub fn leaps(m: num, who: num) warp {
     if board[atc(m - 21)] != WALL && !mine(board[atc(m - 21)], who) { add(m, m - 21, 0); }
     if board[atc(m - 19)] != WALL && !mine(board[atc(m - 19)], who) { add(m, m - 19, 0); }
     if board[atc(m - 12)] != WALL && !mine(board[atc(m - 12)], who) { add(m, m - 12, 0); }
@@ -439,7 +439,7 @@ pub proc leaps(m: num, who: num) warp {
 /// Castling is a king move two files across; the rook is left where it is and
 /// `do_move` puts it down. The king may not start in check, cross an attacked
 /// square, or land on one.
-pub proc castle_moves(rank: num, m: num) warp {
+pub fn castle_moves(rank: num, m: num) warp {
     let kmask = 1;
     let qmask = 2;
     if side == 1 {
@@ -461,7 +461,7 @@ pub proc castle_moves(rank: num, m: num) warp {
 }
 
 /// A capturing pawn that has reached the last rank promotes, four ways.
-pub proc promotion(m: num, t: num) warp {
+pub fn promotion(m: num, t: num) warp {
     if foe(board[atc(t)], side) {
         add(m, t, 5);
         add(m, t, 4);
@@ -470,7 +470,7 @@ pub proc promotion(m: num, t: num) warp {
     }
 }
 
-pub proc king_steps(m: num, who: num) warp {
+pub fn king_steps(m: num, who: num) warp {
     if board[atc(m - 11)] != WALL && !mine(board[atc(m - 11)], who) { add(m, m - 11, 0); }
     if board[atc(m - 10)] != WALL && !mine(board[atc(m - 10)], who) { add(m, m - 10, 0); }
     if board[atc(m - 9)] != WALL && !mine(board[atc(m - 9)], who) { add(m, m - 9, 0); }
@@ -481,7 +481,7 @@ pub proc king_steps(m: num, who: num) warp {
     if board[atc(m + 11)] != WALL && !mine(board[atc(m + 11)], who) { add(m, m + 11, 0); }
 }
 
-pub proc gen() warp {
+pub fn gen() warp {
     nmv = 0;
     let up = 10;
     let home = 1;
@@ -552,7 +552,7 @@ pub proc gen() warp {
 }
 
 /// Lay one move on the board and leave what `un_move` needs in `undo`.
-pub proc do_move(f: num, t: num, p: num) warp {
+pub fn do_move(f: num, t: num, p: num) warp {
     let piece = board[atc(f)];
     let kind = (piece - 1) % 6 + 1;
     let captured = board[atc(t)];
@@ -615,7 +615,7 @@ pub proc do_move(f: num, t: num, p: num) warp {
 }
 
 /// Put back the move `do_move` laid down, without touching the history.
-pub proc un_move() warp {
+pub fn un_move() warp {
     let f = undo[1];
     let t = undo[2];
     let piece = undo[4];
@@ -644,7 +644,7 @@ pub proc un_move() warp {
 }
 
 /// Fill the ok lists with the moves that leave our own king safe.
-pub proc legal() warp {
+pub fn legal() warp {
     for i in 0..7 { undok[i + 1] = undo[i + 1]; }
     gen();
     nok = 0;
@@ -663,7 +663,7 @@ pub proc legal() warp {
 }
 
 /// Whether `f` holds a legal move landing on `t`.
-pub proc can_move(f: num, t: num) -> bool warp {
+pub fn can_move(f: num, t: num) -> bool warp {
     for i in 0..nok {
         if okf[i + 1] == f && okt[i + 1] == t { return true; }
     }
@@ -671,7 +671,7 @@ pub proc can_move(f: num, t: num) -> bool warp {
 }
 
 /// The only legal move ending on `t`, for the promotion prompt, or 0.
-pub proc promotion_of(f: num, t: num) -> num warp {
+pub fn promotion_of(f: num, t: num) -> num warp {
     for i in 0..nok {
         if okf[i + 1] == f && okt[i + 1] == t && okp[i + 1] != 0 { return okp[i + 1]; }
     }
@@ -684,7 +684,7 @@ pub proc promotion_of(f: num, t: num) -> num warp {
 
 /// Set all 64 board squares of a plane and leave its border zero: the border is
 /// the convolution's padding, and lc0's SetAll covers the board and nothing else.
-pub proc fill(p: num, v: num) warp {
+pub fn fill(p: num, v: num) warp {
     for r in 0..8 {
         for f in 0..8 {
             planes[p * 100 + r * 10 + f + 12] = v;
@@ -695,7 +695,7 @@ pub proc fill(p: num, v: num) warp {
 /// lc0's classical encoder. Every one of the eight history boards is written in
 /// the frame of the side to move: the pieces named "ours" are the side that is
 /// to move now, and each board is mirrored when that side is black.
-pub proc encode() warp {
+pub fn encode() warp {
     for p in 0..112 {
         for j in 0..100 { planes[p * 100 + j + 1] = 0; }
     }
@@ -743,7 +743,7 @@ pub proc encode() warp {
 
 // Where each layer lives in `w` and `b`. tools/maia.py --export prints the same
 // numbers when it writes src/net.rav.
-pub proc wbase(layer: num) -> num warp {
+pub fn wbase(layer: num) -> num warp {
     let at = 0;
     if layer == 1 { at = 516096; }
     if layer == 2 { at = 552960; }
@@ -753,7 +753,7 @@ pub proc wbase(layer: num) -> num warp {
     return at;
 }
 
-pub proc bbase(layer: num) -> num warp {
+pub fn bbase(layer: num) -> num warp {
     let at = 0;
     if layer == 1 { at = 1648; }
     if layer == 2 { at = 1712; }
@@ -763,11 +763,11 @@ pub proc bbase(layer: num) -> num warp {
     return at;
 }
 
-pub fn block_w(k: num) -> num {
+pub fn block_w(k: num) -> num warp {
     64512 + k * 75264
 }
 
-pub fn block_b(k: num) -> num {
+pub fn block_b(k: num) -> num warp {
     64 + k * 264
 }
 
@@ -784,12 +784,12 @@ pub fn block_b(k: num) -> num {
 /// from in here would put a message block in the middle of the search, which is
 /// where a compiler does its work. `load_bot` and `conv3` therefore call this
 /// and nothing more: the second is counted where the second is spent.
-pub proc clock_tick() warp {
+pub fn clock_tick() warp {
     let s = floor(sensing::timer() - t0);
     if s != secs { secs = s; }
 }
 
-pub proc load_bot(e: num) warp {
+pub fn load_bot(e: num) warp {
     b.clear();
     let wi = 0;
     for l in 0..BLAYERS {
@@ -841,7 +841,7 @@ pub proc load_bot(e: num) warp {
 /// One 3x3 convolution from `bufl` into `bufl2`, batch norm already folded into
 /// `w` and `b` by the generator. `relu` is 0 for a block's second convolution,
 /// which the squeeze-excitation unit gates afterwards.
-pub proc conv3(wb: num, bb: num, inch: num, outch: num, relu: num) warp {
+pub fn conv3(wb: num, bb: num, inch: num, outch: num, relu: num) warp {
     for oc in 0..outch {
         // The search is most of the game's thinking and this is the innermost of
         // it, so it is where the clock is kept: see `clock_tick`.
@@ -872,7 +872,7 @@ pub proc conv3(wb: num, bb: num, inch: num, outch: num, relu: num) warp {
 }
 
 /// The input convolution, which reads the planes rather than `bufl`.
-pub proc conv_in() warp {
+pub fn conv_in() warp {
     for oc in 0..64 {
         for r in 0..8 {
             for f in 0..8 {
@@ -899,7 +899,7 @@ pub proc conv_in() warp {
 
 /// The value head's squeeze: a 1x1 convolution into `bufv` at 8x8, so the fully
 /// connected layer above it can read the map in one run.
-pub proc conv1x1(wb: num, bb: num, outch: num) warp {
+pub fn conv1x1(wb: num, bb: num, outch: num) warp {
     for oc in 0..outch {
         for r in 0..8 {
             for f in 0..8 {
@@ -914,7 +914,7 @@ pub proc conv1x1(wb: num, bb: num, outch: num) warp {
     }
 }
 
-pub proc copy_down() warp {
+pub fn copy_down() warp {
     for c in 0..64 {
         for j in 0..100 {
             bufl[c * 100 + j + 1] = bufl2[c * 100 + j + 1];
@@ -924,7 +924,7 @@ pub proc copy_down() warp {
 
 /// One residual block: two convolutions, a squeeze-excitation unit that gates
 /// the second, and the shortcut added back in before the relu.
-pub proc block(k: num) warp {
+pub fn block(k: num) warp {
     let wb = block_w(k);
     let bb = block_b(k);
     conv3(wb, bb, 64, 64, 1);
@@ -967,7 +967,7 @@ pub proc block(k: num) warp {
 
 /// The tower and both heads. The policy head is left in `bufl2` at 80 planes of
 /// 8x8 with a border, and `wdl` holds the value, win draw loss.
-pub proc forward() warp {
+pub fn forward() warp {
     conv_in();
     for k in 0..6 { block(k); }
 
@@ -1003,7 +1003,7 @@ pub proc forward() warp {
 
 /// The policy index of a move, or -1 when lc0 spends no policy cell on it —
 /// which is every knight under-promotion, since maia never makes one.
-pub proc policy_index(f: num, t: num, p: num) -> num warp {
+pub fn policy_index(f: num, t: num, p: num) -> num warp {
     let a = sq64(f);
     let z = sq64(t);
     if side == 1 {
@@ -1026,7 +1026,7 @@ pub proc policy_index(f: num, t: num, p: num) -> num warp {
 /// check compares against the Python, and the one a game plays. It is how maia
 /// is meant to be played — `go nodes 1` with no temperature — and a model
 /// answers the same position with the same move every time.
-pub proc best_move() warp {
+pub fn best_move() warp {
     encode();
     forward();
     let best = 0;
@@ -1057,7 +1057,7 @@ pub proc best_move() warp {
 /// The policy head's own score for one legal move: the logit in the cell lc0
 /// spends on it, which is what the policy is a softmax of. A move lc0 spends no
 /// cell on scores below every real logit, which zero does not.
-pub proc move_score(i: num) -> num warp {
+pub fn move_score(i: num) -> num warp {
     let j = policy_index(okf[i + 1], okt[i + 1], okp[i + 1]);
     if j < 0 { return -1000; }
     // `cell_of_move` holds the conv cell itself, plane major over 64 squares, so
@@ -1077,7 +1077,7 @@ pub proc move_score(i: num) -> num warp {
 /// between all of its calls, so its loop counters would be the same counters at
 /// every depth. The rows are stacked by ply instead, and `pf_i` is the move each
 /// ply is on.
-pub proc perft(root: num) -> num warp {
+pub fn perft(root: num) -> num warp {
     if root == 0 { return 1; }
     legal();
     pf_n[1] = nok;

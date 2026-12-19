@@ -347,6 +347,9 @@ impl<'a> Parser<'a> {
         if self.is_ident("proc") {
             return self.proc_decl().map(Item::Proc);
         }
+        if self.is_ident("state") {
+            return self.state_decl().map(Item::State);
+        }
         if self.is_ident("stage") || self.is_ident("sprite") {
             let t = self.current();
             return Err(self
@@ -358,6 +361,52 @@ impl<'a> Parser<'a> {
                 .into());
         }
         self.stmt().map(Item::Stmt)
+    }
+
+    fn state_decl(&mut self) -> Result<StateDecl> {
+        let kw = self.advance();
+        self.expect_punct('{')?;
+        let mut entries = Vec::new();
+        while !self.is_punct('}') {
+            if matches!(self.peek(), Tok::Eof) {
+                return Err(self.err_here("unclosed `state` block; expected `}`").into());
+            }
+            let (key, key_tok) = self.expect_ident("a state key")?;
+            self.expect_punct('=')?;
+            let value = if self.is_ident("null") {
+                self.advance();
+                StateValue::Null
+            } else {
+                match self.literal()? {
+                    Literal::Number(raw) => {
+                        StateValue::Number(raw.parse::<f64>().map_err(|_| {
+                            self.err_at(&key_tok, format!("`{raw}` is not a valid number"))
+                        })?)
+                    }
+                    Literal::Str(s) => StateValue::Str(s),
+                    Literal::Bool(b) => StateValue::Bool(b),
+                }
+            };
+            self.expect_punct(';')?;
+            if entries
+                .iter()
+                .any(|entry: &StateEntry| entry.key.as_str() == key.as_str())
+            {
+                return Err(self
+                    .err_at(&key_tok, format!("duplicate state key `{key}`"))
+                    .into());
+            }
+            entries.push(StateEntry {
+                key,
+                value,
+                pos: key_tok.pos,
+            });
+        }
+        self.expect_punct('}')?;
+        Ok(StateDecl {
+            entries,
+            pos: kw.pos,
+        })
     }
 
     fn var_decl(&mut self, global: bool) -> Result<VarDecl> {
@@ -413,17 +462,42 @@ impl<'a> Parser<'a> {
         self.expect_punct('=')?;
         let (path, path_tok) = self.expect_string("a costume file path")?;
         let mut center = None;
-        if self.is_ident("center") {
-            self.advance();
-            let x = self.number("the costume's rotation centre X")?;
-            let y = self.number("the costume's rotation centre Y")?;
-            center = Some((x, y));
+        let mut bitmap_resolution = None;
+        loop {
+            if self.is_ident("center") {
+                let kw = self.advance();
+                if center.is_some() {
+                    return Err(self
+                        .err_at(&kw, "the costume already has a rotation centre")
+                        .into());
+                }
+                let x = self.number("the costume's rotation centre X")?;
+                let y = self.number("the costume's rotation centre Y")?;
+                center = Some((x, y));
+            } else if self.is_ident("bitmapResolution") {
+                let kw = self.advance();
+                if bitmap_resolution.is_some() {
+                    return Err(self
+                        .err_at(&kw, "the costume already has a bitmap resolution")
+                        .into());
+                }
+                let value = self.number("the costume's bitmap resolution")?;
+                if value < 1.0 || value.fract() != 0.0 || value > u32::MAX as f64 {
+                    return Err(self
+                        .err_at(&kw, "a bitmap resolution is a positive whole number")
+                        .into());
+                }
+                bitmap_resolution = Some(value as u32);
+            } else {
+                break;
+            }
         }
         self.expect_punct(';')?;
         Ok(CostumeDecl {
             name,
             path,
             center,
+            bitmap_resolution,
             pos: kw.pos,
             path_pos: path_tok.pos,
         })
@@ -434,10 +508,54 @@ impl<'a> Parser<'a> {
         let (name, _) = self.expect_string("a sound name")?;
         self.expect_punct('=')?;
         let (path, path_tok) = self.expect_string("a sound file path")?;
+        let mut format = None;
+        let mut rate = None;
+        let mut sample_count = None;
+        loop {
+            if self.is_ident("format") {
+                let kw = self.advance();
+                if format.is_some() {
+                    return Err(self.err_at(&kw, "the sound already has a format").into());
+                }
+                let (value, _) = self.expect_string("the sound format")?;
+                format = Some(value);
+            } else if self.is_ident("rate") {
+                let kw = self.advance();
+                if rate.is_some() {
+                    return Err(self
+                        .err_at(&kw, "the sound already has a sample rate")
+                        .into());
+                }
+                let value = self.number("the sound's sample rate")?;
+                if value < 1.0 || value.fract() != 0.0 || value > u32::MAX as f64 {
+                    return Err(self
+                        .err_at(&kw, "a sample rate is a positive whole number")
+                        .into());
+                }
+                rate = Some(value as u32);
+            } else if self.is_ident("sampleCount") {
+                let kw = self.advance();
+                if sample_count.is_some() {
+                    return Err(self
+                        .err_at(&kw, "the sound already has a sample count")
+                        .into());
+                }
+                let value = self.number("the sound's sample count")?;
+                if value < 0.0 || value.fract() != 0.0 || value > u32::MAX as f64 {
+                    return Err(self.err_at(&kw, "a sample count is a whole number").into());
+                }
+                sample_count = Some(value as u32);
+            } else {
+                break;
+            }
+        }
         self.expect_punct(';')?;
         Ok(SoundDecl {
             name,
             path,
+            format,
+            rate,
+            sample_count,
             pos: kw.pos,
             path_pos: path_tok.pos,
         })
@@ -492,12 +610,23 @@ impl<'a> Parser<'a> {
         }
         self.expect_punct(')')?;
 
+        let mut proccode = None;
+        if self.eat_ident("proccode") {
+            let (code, code_tok) = self.expect_string("a custom-block label")?;
+            if code.is_empty() {
+                return Err(self
+                    .err_at(&code_tok, "a custom-block label must not be empty")
+                    .into());
+            }
+            proccode = Some(code);
+        }
         let warp = self.eat_ident("warp");
         let body = self.block()?;
 
         Ok(ProcDecl {
             name,
             params,
+            proccode,
             warp,
             body,
             pos: name_tok.pos.or_pos(kw.pos),

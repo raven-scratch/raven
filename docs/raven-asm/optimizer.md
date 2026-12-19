@@ -1,46 +1,38 @@
 # What the optimiser does
 
-**It is a program, not a compiler pass.** `raven-asm build` emits one block per
-statement, always, because that is the promise the language is built on; it has no
-optimiser and no flag that turns one on. The folding lives in its own crate,
-`raven-opt`, whose whole interface is *a raven-asm project in, an optimised
-raven-asm project out*:
+The optimiser is a separate program and library. `raven-asm build` emits one
+block per statement and does not run optimisation. Optimisation lives in the
+`raven-opt` crate, which takes a raven-asm project and writes an optimised
+raven-asm project:
 
 ```sh
 raven-opt --manifest-path raven-asm.toml --output optimised/   # a copy
 raven-opt --manifest-path raven-asm.toml --in-place            # over the project
 ```
 
-What comes out is raven-asm source, so `raven-asm build` accepts it and the
-editor shows it, and every statement still maps to one block. Running the
-optimiser is your decision because it is a separate run over a separate input —
-and because the second run is a project like the first, you can diff the two,
-build both and compare, or keep the plain one.
+The output is raven-asm source, so `raven-asm build` accepts it and every
+statement still maps to one block. Because the input and output are both
+projects, they can be compared or built separately.
 
-`raven` runs the same crate for you before it compiles, because its macros are
-already lowerings a reader did not write; `raven build --no-optimize` leaves the
-one-statement-one-block spelling in place there.
+`raven` runs the same crate during a build; `raven build --no-optimize` skips
+it.
 
-This page says what it rewrites, what it refuses to, and how you can tell that it
-did not change your program.
+This page describes the rewrites and the checks used to verify their safety.
 
-## Why it is a separate program here and a step inside raven
-
-The two front ends make opposite promises and the shape of the tooling follows
-the promise:
+## Why it is a separate program for raven-asm and a build step for raven
 
 | | raven-asm | raven |
 | --- | --- | --- |
-| Promise | what you write is what the editor shows | every convenience is a documented lowering |
-| So the optimiser is | a program you run on the project | a step the build takes, on unless `--no-optimize` |
-| To see the blocks | nothing to do | `raven build --no-optimize` |
+| Source relationship | one statement is one block | statements lower to raven-asm |
+| Optimisation | separate `raven-opt` command | `raven build` step, on unless `--no-optimize` |
+| Without optimisation | `raven-asm build` | `raven build --no-optimize` |
 
-## The two rewrites
+## Passes
 
-Both are **identities in Scratch's own semantics, applied to operands the
-compiler already knows.** That phrasing is the whole safety argument: a rewrite
-is allowed when it depends only on what a block *does*, never on what your
-program *means*.
+Each pass is checked against Scratch's own behaviour. Some are local identities;
+others carry an explicit obligation, such as a matching `warp` mode for an
+inlined procedure or an effect-free argument that can be evaluated where it is
+used. When that obligation is not met, the rewrite is skipped.
 
 ### Constant folding
 
@@ -67,8 +59,8 @@ and Rust's are not:
 | `"1" = 1` | `true` | `=` casts: two numbers compare numerically, anything else as case-insensitive text. |
 | `mathop("sin", 90)` | `1` | Degrees, not radians. |
 
-A fold this table cannot answer is not made. That is why the table is short: an
-operator whose semantics this page cannot state exactly is left alone.
+A fold this table cannot answer is not made. An operator whose semantics the
+optimiser cannot state exactly is left alone.
 
 ### Branch simplification and merging
 
@@ -110,10 +102,9 @@ the emitter refuses and the source never had. So the statement survives as an
 
 The condition has to be a literal *the compiler put there* — either `<true>` in
 your source or a fold this pass just performed. A condition that merely looks
-constant, or one that reads a variable, is a different question and the optimiser
-does not answer it.
+constant, or one that reads a variable, is left alone.
 
-## The one that surprises people: a boolean is a block
+### Boolean simplification
 
 Scratch has no boolean **literal**. A hexagonal input holds a boolean *block* and
 nothing else, so there is nothing to fold `operator_lt(1, 2)` *into* that is not
@@ -128,74 +119,57 @@ control_if(operator_lt(1, 2)) { looks_say("yes"); }
 control_if(operator_equals(1, 1)) { looks_say("yes"); }
 ```
 
-Two consequences worth knowing:
+Folding a boolean does not always save a block by itself; it exposes the branch
+simplification above, which is where the saving is.
 
-* Folding a boolean does **not** always save a block. It saves the operand tree
-  (`operator_lt` plus its two numbers becomes `operator_equals` plus its two
-  numbers) and it makes the branch simplification above possible, which is where
-  the real saving is.
-* Writing a bare `true` where a condition belongs is a compile error, and it will
-  stay one. `expected a condition, found true` is the emitter telling you that
-  Scratch's blocks do not work that way.
+In a **boolean input slot** the optimiser also applies boolean identities to the
+operand tree itself: double negation collapses to its operand, `and`/`or` drop a
+literal identity, and an absorbing literal (`and(false, …)` or `or(true, …)`)
+removes the other side when that side is effect-free. The same expressions in a
+value slot are not rewritten: `not(not(5))` is a boolean, while `5` is not.
 
-## What it will not do
+### Local procedure inlining and dead procedures
+
+A call to a local procedure is replaced by the procedure's body when copying it
+preserves the program and makes the target smaller. The guards are deliberately
+strict:
+
+* the procedure and the caller must agree on `warp` — copying a warp body into a
+  yielding caller (or the other way round) changes when the runtime may pause;
+* the procedure must not have a top-level cap block and must not contain
+  `control_stop` for `this script`, because a stop inside a called procedure
+  returns to the caller while the same stop inlined would end the caller;
+* recursive procedures are skipped;
+* arguments are evaluated once at the call site. A parameter that the body reads
+  must therefore receive a pure, repeatable expression (a literal or a pure
+  reporter); an unused parameter may be any effect-free expression;
+* inlining is accepted only when the whole target's statement count strictly
+  decreases after unreachable procedures are removed.
+
+A unique local procedure that no script or reachable procedure calls is removed.
+A procedure declaration shared with another target or a module is not pruned from
+the target alone. A **module file** is only simplified item by item: its local
+procedures may have callers in other files, so module-level inlining and dead
+procedure removal are left to each target that uses it.
+
+### What is not done
 
 | Not done | Because |
 | --- | --- |
 | Propagating a variable | `x` may be assigned between two reads, so replacing the second read with the first value changes the program. |
-| Propagating a **raven local** | A `let`, a `for` counter and a procedure result are all cells of the shared `_vms` list, and the desktop example's `Machine` sprite has 1,144 cell reads against 976 cell writes — the cells are mutated, so a substituted value can be stale. |
+| Propagating a shared `_vms` list cell | A `let`, a `for` counter and a function result are cells of the shared `_vms` list, and the cells are mutated. |
+| Rearranging floating-point arithmetic | `(x + 1) + 2` and `x + 3` can round differently; only literal operands are folded. |
 | Folding `sensing_timer()`, `looks_size()`, `sensing_answer()` | These read the world. Two evaluations can differ, so there is no constant to fold to. |
-| Duplicating any such reporter | The same reason, from the other side. |
+| Duplicating such a reporter | The same reason, from the other side. |
 | Folding a condition that only *looks* constant | The optimiser acts on literals, not on inferences. |
-| Inlining a procedure into its call sites | Measured, and it does not pay. See below. |
 
-## Procedure inlining and reporter substitution: tried, measured, removed
+This keeps the optimiser conservative about variables and sampled reporters while
+still removing real work from generated raven programs. The largest gains usually
+come from the combination of constant folding, literal branch removal, and
+inlining small local procedures whose call overhead and definition both
+disappear.
 
-### Inlining a procedure into its call sites
-
-This is the obvious candidate — a Scratch custom-block call is not free — so it
-was written and measured before being left out. Three findings, each of which
-alone is enough:
-
-1. **It does not pay on this repository's own projects.** With the full guard set
-   (one-statement body, each parameter read at most once, pure arguments, a
-   compatible `warp` setting, and a strict check that the body is cheaper than
-   the call plus its arguments) it inlined **zero** calls across `desktop`,
-   `chess`, `sudoku`, `penfont` and `case`. Without the cheaper-than-the-call
-   check it inlined four calls in `desktop` and *added* 69 blocks.
-2. **The dynamic cost is not where the static cost is.** `cpu_translate` has 37
-   static call sites and 16.5 million dynamic ones; duplicating its body 37 times
-   changes nothing about the loop that actually pays for it.
-3. **A `warp` procedure cannot be inlined into a yielding caller.** `warp` means
-   the runtime will not interrupt the thread; a copy runs under the caller's
-   schedule and *can* be interrupted. That is observable, so the guard is
-   required — and it rules out most procedures in a program like the desktop
-   example, which is `warp` throughout.
-
-### Substituting a reporter into the place that reads it
-
-The other obvious one, and here it is **impossible rather than merely
-unprofitable**. A raven local is not a value: `crates/raven` lowers every `let`,
-`for` counter and procedure result into one project-wide list, `_vms`, addressed
-by a compile-time constant index, so a read of a local is a `data_itemoflist` of a
-cell. In the desktop example's `Machine` sprite there are **1,144 cell reads
-against 976 cell writes** — the cells are mutated. Replacing a read with the value
-an earlier write computed would propagate a value across a later write, which is
-exactly the variable propagation this page refuses on principle.
-
-The one case that looks safe is a cell written and read once with nothing in
-between, and recognising it needs dataflow over the whole arena: every
-`control_repeat`, every `procedures_call` and every `control_stop` is a place the
-analysis has to be right about. That is a far larger and riskier pass than
-everything else here, for a saving nobody has shown to exist.
-
-The saving is real, though, and the place to take it is the source rather than the
-optimiser: a reporter computed where it is used is cheaper than one stored and read
-back, because a stored value costs a cell read or a call frame on top of the
-computation itself. In raven that is what an `fn`, a `macro` or a `const` buys —
-see [what a call costs](/raven/lowering#what-a-call-costs-and-why-an-inlined-reporter-is-cheaper).
-
-## How you can tell it did not change your program
+## Verification
 
 Three checks, each answering a different question:
 
@@ -204,30 +178,18 @@ Three checks, each answering a different question:
   everything Scratch can observe. It runs with the optimiser on *and* off, so a
   rewrite that changed the emitted blocks fails the build.
 * **The unit tests in `crates/raven-opt/src/optimize.rs`** pin the arithmetic
-  against the VM's definitions (the table above is those tests) and, just as
-  importantly, assert the rewrites that must *not* happen.
-* **`examples/raven/desktop/tools/bench-optimize.mjs`** builds a project both
-  ways, runs both in the same
-  process on the same host, and prints the guest instruction count each retired.
-  Identical instruction counts mean the two builds are running the same program;
-  the seconds show the cost.
+  against the VM's definitions and assert the rewrites that must *not* happen,
+  including inlining guards, boolean-slot-only coercions, cap handling, purity,
+  warping, and idempotence.
+* **`tools/bench-optimize-blocks.mjs`** builds each example project both ways
+  and compares the block counts, and reports how many calls the inliner accepted.
+  The counts measure the number of blocks in the safe rewrite set; they do not
+  predict execution speed.
 
-## What it is worth
+## Block counts
 
-On this repository's own examples (`node tools/bench-optimize-blocks.mjs`):
-
-| Example | Blocks, plain | Blocks, optimised | Δ |
-| --- | --- | --- | --- |
-| `examples/raven/desktop` | 12,075 | 11,544 | −531 |
-| `examples/raven/chess` | 31,158 | 31,043 | −115 |
-| `examples/raven/sudoku` | 2,027 | 2,013 | −14 |
-| `examples/raven/penfont` | 891 | 887 | −4 |
-| `examples/raven/case` | 170 | 170 | 0 |
-| **total** | **46,321** | **45,657** | **−664 (−1.43%)** |
-
-Modest, and worth being honest about: a boot of the desktop example retires the
-same 113,685,077 guest instructions either way and the wall clock differs by less
-than the host's own run-to-run noise. What the layer buys is fewer blocks and the
-guarantee that it cannot have changed anything — not a faster boot. The wins that
-*are* large in that project came from removing procedure calls at the source,
-which is a decision a compiler cannot make for you.
+Run `node tools/bench-optimize-blocks.mjs` against the current examples to see
+the numbers for a checkout. The counts change as the examples and the optimiser
+change, so this page does not include a fixed table. The optimiser reduces block
+count; larger reductions usually come from changing the source structure, such as
+removing procedure calls and stored cells.

@@ -1941,9 +1941,9 @@ sprite "Board" {
     /// redrawn when it moves. `seen_click` is the count of clicks the button
     /// thread has already acted on: a script that ends in `forever` cannot hold
     /// a `let`, because its scope would have to be popped after the cap.
-    var held: num = 0;
-    var hover: num = 0;
-    var seen_click: num = 0;
+    let held: num = 0;
+    let hover: num = 0;
+    let seen_click: num = 0;
 
     // The piece in flight. `aon` is whether there is one, `adrag` whether the
     // pointer is still holding it, and `ahide` the square it must not be drawn
@@ -1955,62 +1955,62 @@ sprite "Board" {
     // piece in the air is drawn where the board draws that place now, and a turn
     // in the middle of a flight needs no position to be converted, because none
     // of the four numbers moved.
-    var aon: num = 0;
-    var adrag: num = 0;
-    var ahide: num = 0;
-    var afrom: num = 0;
-    var apiece: num = 0;
-    var ax: num = 0;
-    var ay: num = 0;
-    var avx: num = 0;
-    var avy: num = 0;
-    var atx: num = 0;
-    var aty: num = 0;
-    var apx: num = 0;
-    var apy: num = 0;
+    let aon: num = 0;
+    let adrag: num = 0;
+    let ahide: num = 0;
+    let afrom: num = 0;
+    let apiece: num = 0;
+    let ax: num = 0;
+    let ay: num = 0;
+    let avx: num = 0;
+    let avy: num = 0;
+    let atx: num = 0;
+    let aty: num = 0;
+    let apx: num = 0;
+    let apy: num = 0;
     /// Natural frequency, damping and initial response, in the terms the motion
     /// is designed in: how fast it answers, how it settles, and whether it moves
     /// off the moment the goal does.
-    var af: num = 4.5;
-    var az: num = 0.9;
-    var ar: num = 0;
-    var alast: num = 0;
+    let af: num = 4.5;
+    let az: num = 0.9;
+    let ar: num = 0;
+    let alast: num = 0;
 
     // The evaluation bar, which is the same system on one axis, and when the
     // game started, which is what the panel's clock counts from.
-    var etarget: num = 0.5;
-    var eprev: num = 0.5;
-    var evv: num = 0;
-    var eon: num = 0;
-    var elast: num = 0;
+    let etarget: num = 0.5;
+    let eprev: num = 0.5;
+    let evv: num = 0;
+    let eon: num = 0;
+    let elast: num = 0;
 
     const PI: num = 3.141592653589793;
     const TAU2: num = 39.47841760435743;
     const TSTOP: num = 0.1;
 
-    proc screen_col(m: num) -> num warp {
+    fn screen_col(m: num) -> num warp {
         let c = m % 10 - 1;
         if flipped == 1 { c = 7 - c; }
         return c;
     }
 
-    proc screen_row(m: num) -> num warp {
+    fn screen_row(m: num) -> num warp {
         let r = floor(m / 10) - 2;
         if flipped == 1 { r = 7 - r; }
         return r;
     }
 
     /// Where a square's centre is, without turning the board round.
-    fn raw_x(m: num) -> num { col_x(m % 10 - 1) }
+    fn raw_x(m: num) -> num warp { col_x(m % 10 - 1) }
 
-    fn raw_y(m: num) -> num { row_y(floor(m / 10) - 2) }
+    fn raw_y(m: num) -> num warp { row_y(floor(m / 10) - 2) }
 
     /// Where a square's centre is, as the board is drawn.
-    proc home_x(m: num) -> num warp {
+    fn home_x(m: num) -> num warp {
         return fx(raw_x(m));
     }
 
-    proc home_y(m: num) -> num warp {
+    fn home_y(m: num) -> num warp {
         return fy(raw_y(m));
     }
 
@@ -2019,24 +2019,24 @@ sprite "Board" {
     /// Turning it round twice is where it started, so this is its own inverse,
     /// and a pointer read into the board's space comes back out the way a piece
     /// goes in.
-    proc fx(x: num) -> num warp {
+    fn fx(x: num) -> num warp {
         if flipped == 1 { return 2 * (LEFT + SQUARE * 3.5) - x; }
         return x;
     }
 
-    proc fy(y: num) -> num warp {
+    fn fy(y: num) -> num warp {
         if flipped == 1 { return 2 * (BOTTOM + SQUARE * 3.5) - y; }
         return y;
     }
 
-    proc place(m: num) warp {
+    fn place(m: num) warp {
         motion::go_to_xy(home_x(m), home_y(m));
     }
 
     /// The costume of one square's tile, for the palette the settings picked.
     /// Eight names, four palettes of two, chosen by a number that is the palette
     /// doubled plus whether the square is light.
-    proc tile(m: num) warp {
+    fn tile(m: num) warp {
         let k = bstyle * 2;
         if (rank_of(m) + file_of(m)) % 2 == 1 { k = k + 1; }
         match k {
@@ -2051,7 +2051,7 @@ sprite "Board" {
         }
     }
 
-    proc draw_tiles() warp {
+    fn draw_tiles() warp {
         for r in 0..8 {
             for f in 0..8 {
                 let m = cell(r, f);
@@ -2065,7 +2065,7 @@ sprite "Board" {
     /// The square the pointer is over, the move just played, the ring round a
     /// king in check, the tint under the piece the player picked up, and a dot
     /// or a ring on every square that piece may go to.
-    proc draw_marks() warp {
+    fn draw_marks() warp {
         if mode == 1 && hover != 0 && adrag == 0 {
             looks::switch_costume_to("hl-hover");
             place(hover);
@@ -2104,7 +2104,7 @@ sprite "Board" {
         }
     }
 
-    proc draw_pieces() warp {
+    fn draw_pieces() warp {
         for r in 0..8 {
             for f in 0..8 {
                 let m = cell(r, f);
@@ -2130,7 +2130,7 @@ sprite "Board" {
     /// three hundred a whole redraw costs. The box is measured on the stage, so
     /// its rows and columns are screen ones and the square they name is whatever
     /// `screen_cell` says: with the board turned round they are not the same.
-    proc repaint_box(x: num, y: num) warp {
+    fn repaint_box(x: num, y: num) warp {
         let c0 = floor((x - SQUARE / 2 - EDGE_X) / SQUARE);
         let c1 = floor((x + SQUARE / 2 - EDGE_X - 0.001) / SQUARE);
         let r0 = floor((y - SQUARE / 2 - EDGE_Y) / SQUARE);
@@ -2147,7 +2147,7 @@ sprite "Board" {
 
     /// The piece in flight, stamped where the system has carried it, a shade
     /// larger while the pointer holds it.
-    proc stamp_flight() warp {
+    fn stamp_flight() warp {
         // Size 1 while the pointer is holding the piece, size 0 once it is not:
         // the held one is a costume of its own, a shade larger than the square.
         take(pset, apiece, adrag);
@@ -2161,13 +2161,13 @@ sprite "Board" {
     /// on the far half of the board and downwards from it otherwise. Which half
     /// is the drawn one, so a square on the far half of a board turned round is
     /// near the bottom of the stage.
-    proc promo_base() -> num warp {
+    fn promo_base() -> num warp {
         let r = screen_row(promosq);
         if r >= 4 { return r - 4; }
         return r;
     }
 
-    proc draw_promo() warp {
+    fn draw_promo() warp {
         if promosq != 0 {
             let base = promo_base();
             let x = LEFT + screen_col(promosq) * SQUARE;
@@ -2190,7 +2190,7 @@ sprite "Board" {
     /// board draws over that tile, then the piece standing on it. A hover that
     /// crosses a line repaints the two squares it crossed rather than clearing
     /// the layer, which would take the panel with it.
-    proc paint_square(m: num) warp {
+    fn paint_square(m: num) warp {
         looks::set_size_to(100);
         tile(m);
         place(m);
@@ -2245,7 +2245,7 @@ sprite "Board" {
 
     /// The board and nothing else. A page that is not the board draws no board:
     /// the layer is cleared and left empty for the panel the hud stamps on it.
-    proc draw_board() warp {
+    fn draw_board() warp {
         pen::clear();
         if page != 1 { return; }
         looks::set_size_to(100);
@@ -2259,7 +2259,7 @@ sprite "Board" {
     /// The board, and then the page stamped over it: the page is a second
     /// sprite, so the broadcast is what puts it above the ink the board just
     /// laid down.
-    proc draw() warp {
+    fn draw() warp {
         turn = side;
         draw_board();
         if aon == 1 { stamp_flight(); }
@@ -2273,7 +2273,7 @@ sprite "Board" {
     /// Send the piece in flight to a square and let it settle there, with the
     /// feel asked for. The square is the goal, not where the square is now: the
     /// board can be turned round before the piece gets there.
-    proc aim(m: num, freq: num, zeta: num, resp: num) warp {
+    fn aim(m: num, freq: num, zeta: num, resp: num) warp {
         atx = raw_x(m);
         aty = raw_y(m);
         apx = atx;
@@ -2295,7 +2295,7 @@ sprite "Board" {
     /// The frame stamps twice and clears nothing: where the piece was is painted
     /// back over — the squares under it, their tints, and whatever piece was on
     /// them — and then the piece is stamped where it now is.
-    proc anim_frame() warp {
+    fn anim_frame() warp {
         let now = sensing::timer();
         let span = now - alast;
         alast = now;
@@ -2344,7 +2344,7 @@ sprite "Board" {
     }
 
     /// The evaluation bar, stepped the same way and on one axis.
-    proc eval_frame() warp {
+    fn eval_frame() warp {
         let now = sensing::timer();
         let span = now - elast;
         elast = now;
@@ -2379,41 +2379,41 @@ sprite "Board" {
     // -----------------------------------------------------------------------
 
     /// Who plays a side: 0 is you and 1..9 is a bot.
-    proc seat_of(s: num) -> num warp {
+    fn seat_of(s: num) -> num warp {
         if s == 0 { return wseat; }
         return bseat;
     }
 
-    proc is_bot(s: num) -> bool warp {
+    fn is_bot(s: num) -> bool warp {
         return seat_of(s) != 0;
     }
 
-    proc seat_name(v: num) -> str warp {
+    fn seat_name(v: num) -> str warp {
         if v == 0 { return "YOU"; }
         return f"{elos[v]}";
     }
 
     /// The bot the side to move needs, unpacked if it is not the one loaded.
-    proc ensure_bot() warp {
+    fn ensure_bot() warp {
         let v = seat_of(side);
         if v != 0 && bot != v - 1 {
             load_bot(v - 1);
         }
     }
 
-    proc square_name(m: num) -> str warp {
+    fn square_name(m: num) -> str warp {
         let letter = operators::letter_of(file_of(m) + 1, "abcdefgh");
         return f"{letter}{rank_of(m) + 1}";
     }
 
-    proc promo_letter(p: num) -> str warp {
+    fn promo_letter(p: num) -> str warp {
         if p == 5 { return "q"; }
         if p == 4 { return "r"; }
         if p == 3 { return "b"; }
         return "n";
     }
 
-    proc record(f: num, t: num, p: num) warp {
+    fn record(f: num, t: num, p: num) warp {
         let text = f"{square_name(f)}{square_name(t)}";
         if p != 0 { text = f"{text}{promo_letter(p)}"; }
         log.push(text);
@@ -2422,7 +2422,7 @@ sprite "Board" {
     /// Lay a move down, remember what it took, and let the piece fly to where it
     /// landed. A piece that was being dragged keeps the speed it had, so
     /// dropping one flicks it rather than restarting the motion from rest.
-    proc play(f: num, t: num, p: num) warp {
+    fn play(f: num, t: num, p: num) warp {
         let captured = board[atc(t)];
         let kind = (board[atc(f)] - 1) % 6 + 1;
         if adrag == 0 {
@@ -2471,7 +2471,7 @@ sprite "Board" {
     /// the evaluation bar keeps moving over the veil. Both stop here, so the
     /// piece that played the last move is drawn at rest on its square by the
     /// `draw` that follows, and nothing follows the card.
-    proc over_page() warp {
+    fn over_page() warp {
         mode = 3;
         aon = 0;
         adrag = 0;
@@ -2480,7 +2480,7 @@ sprite "Board" {
     }
 
     /// Decide whose turn it is, or that there is no turn left.
-    proc finish() warp {
+    fn finish() warp {
         legal();
         curreps = hist[(histn - 1) * SLOT + SLOT];
         checking = 0;
@@ -2524,7 +2524,7 @@ sprite "Board" {
         if checking != 0 { hint = "CHECK"; }
     }
 
-    proc bot_turn() warp {
+    fn bot_turn() warp {
         ensure_bot();
         // Both of these can be seconds long, and the panel's buttons are heard
         // while they run: the way back to the menu is acted on by the board's
@@ -2553,7 +2553,7 @@ sprite "Board" {
         }
     }
 
-    proc new_game() warp {
+    fn new_game() warp {
         // Show the wait before taking it: unpacking a bot is a few seconds of
         // adding to two lists, and the loop cannot redraw while it runs.
         page = 1;
@@ -2606,14 +2606,14 @@ sprite "Board" {
     // The mouse
     // -----------------------------------------------------------------------
 
-    fn in_box(x: num, y: num, cx: num, cy: num, hw: num, hh: num) -> bool {
+    fn in_box(x: num, y: num, cx: num, cy: num, hw: num, hh: num) -> bool warp {
         x >= cx - hw && x <= cx + hw && y >= cy - hh && y <= cy + hh
     }
 
     /// Whether a point is on one of the panel's three buttons. They are heard as
     /// events — see `buttons_click` — so a press on one is not also one of the
     /// presses the loop samples, and this is what tells the two apart.
-    fn on_buttons(x: num, y: num) -> bool {
+    fn on_buttons(x: num, y: num) -> bool warp {
         in_box(x, y, NEW_X, P_BTN, BTN_HW, BTN_HH) ||
             in_box(x, y, FLIP_X, P_BTN, BTN_HW, BTN_HH) ||
             in_box(x, y, MENU_X, P_BTN, BTN_HW, BTN_HH)
@@ -2623,7 +2623,7 @@ sprite "Board" {
     /// the board as it is played only while it is not turned round. Everything
     /// that reads a position off the stage goes through this -- the pointer, and
     /// the box a flight repaints as it crosses it.
-    proc screen_cell(row: num, col: num) -> num warp {
+    fn screen_cell(row: num, col: num) -> num warp {
         let r = row;
         let c = col;
         if flipped == 1 {
@@ -2633,14 +2633,14 @@ sprite "Board" {
         return cell(r, c);
     }
 
-    proc cell_at(x: num, y: num) -> num warp {
+    fn cell_at(x: num, y: num) -> num warp {
         if x < EDGE_X || x >= EDGE_X + 8 * SQUARE { return 0; }
         if y < EDGE_Y || y >= EDGE_Y + 8 * SQUARE { return 0; }
         return screen_cell(floor((y - EDGE_Y) / SQUARE), floor((x - EDGE_X) / SQUARE));
     }
 
     /// Pick a piece up: it starts following the pointer from where it stands.
-    proc begin_drag(m: num, mx: num, my: num) warp {
+    fn begin_drag(m: num, mx: num, my: num) warp {
         afrom = m;
         apiece = board[atc(m)];
         ahide = m;
@@ -2661,7 +2661,7 @@ sprite "Board" {
         stamp_flight();
     }
 
-    proc promo_click(x: num, y: num) warp {
+    fn promo_click(x: num, y: num) warp {
         let base = promo_base();
         let col = screen_col(promosq);
         if x < LEFT + col * SQUARE - SQUARE / 2 { return; }
@@ -2673,7 +2673,7 @@ sprite "Board" {
         play(sel, promosq, 5 - (row - base));
     }
 
-    proc seat_set(s: num, i: num) warp {
+    fn seat_set(s: num, i: num) warp {
         let v = bseat;
         if s == 0 { v = wseat; }
         if i != v {
@@ -2689,7 +2689,7 @@ sprite "Board" {
     /// The menu: the button under the two rows starts the game, the one beside
     /// it opens the settings, and a press on a seat takes it. A seat is one
     /// press and no drag: the row is a row of choices, not a value to aim at.
-    proc menu_click(x: num, y: num) warp {
+    fn menu_click(x: num, y: num) warp {
         if in_box(x, y, M_PLAY_X, M_PLAY, M_PLAY_HW, M_PLAY_HH) {
             new_game();
             return;
@@ -2717,7 +2717,7 @@ sprite "Board" {
 
     /// The settings page: a grid of the piece sets, a row of the board styles,
     /// and a way back.
-    proc settings_click(x: num, y: num) warp {
+    fn settings_click(x: num, y: num) warp {
         if in_box(x, y, M_BACK_X, M_BACK_Y, M_PLAY_HW, M_PLAY_HH) {
             page = 0;
             hover = 0;
@@ -2750,7 +2750,7 @@ sprite "Board" {
     /// the game is over as far as the board is concerned, and the next press of
     /// PLAY deals a new one. The state a page needs is left where the menu wants
     /// it, so the board is not one press away from a game it is no longer in.
-    proc to_menu() warp {
+    fn to_menu() warp {
         page = 0;
         mode = 0;
         hint = "PICK A SEAT AND PLAY";
@@ -2766,7 +2766,7 @@ sprite "Board" {
     /// The panel's three buttons, as a press at `x`, `y`: a new game, turning the
     /// board round, and the way back to the menu. They are the game page's, and
     /// they are heard as events rather than sampled — see the flag script below.
-    proc buttons_click(x: num, y: num) warp {
+    fn buttons_click(x: num, y: num) warp {
         if page != 1 { return; }
         if in_box(x, y, MENU_X, P_BTN, BTN_HW, BTN_HH) {
             to_menu();
@@ -2786,7 +2786,7 @@ sprite "Board" {
     /// What a press on the game page means: a promotion choice, one of your own
     /// pieces or a square to move one to. The panel's buttons are not here —
     /// they are events, and `buttons_click` is where they land.
-    proc press(mx: num, my: num) warp {
+    fn press(mx: num, my: num) warp {
         if page == 0 {
             menu_click(mx, my);
             return;
@@ -2836,7 +2836,7 @@ sprite "Board" {
     /// otherwise let the piece fall back where it came from. Either way it stays
     /// picked up, because a press that did not move is a click and the dots on
     /// its destinations are what a click is for.
-    proc release(mx: num, my: num) warp {
+    fn release(mx: num, my: num) warp {
         if adrag == 0 { return; }
         adrag = 0;
         let m = cell_at(mx, my);
@@ -2857,7 +2857,7 @@ sprite "Board" {
     }
 
     /// One pass of the pointer: press, release, and where it is while it is held.
-    proc pointer() warp {
+    fn pointer() warp {
         let down = sensing::mouse_down();
         let mx = sensing::mouse_x();
         let my = sensing::mouse_y();
@@ -2887,7 +2887,7 @@ sprite "Board" {
     /// The pointer's square while the game is waiting for it. A hover that
     /// crosses a line repaints the two squares it crossed and nothing else,
     /// which is why a moving pointer never costs a redraw of the panel.
-    proc track_hover() warp {
+    fn track_hover() warp {
         let m = cell_at(sensing::mouse_x(), sensing::mouse_y());
         if m != hover {
             let old = hover;
@@ -2913,7 +2913,7 @@ sprite "Board" {
     // is the bot to unpack.
 
     /// A move, packed so that one list can carry a whole legal move list.
-    fn pack(f: num, t: num, p: num) -> num {
+    fn pack(f: num, t: num, p: num) -> num warp {
         (f * 100 + t) * 10 + p
     }
 

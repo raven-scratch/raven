@@ -20,7 +20,7 @@
 use std::path::PathBuf;
 
 use crate::diag::Span;
-use crate::ty::{Scalar, Ty};
+use crate::ty::Ty;
 
 /// An identifier together with where it was written.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,7 +134,6 @@ pub enum Item {
     Broadcast(BroadcastDecl),
     Costume(CostumeDecl),
     Sound(SoundDecl),
-    Proc(ProcDecl),
     Fn(FnDecl),
     Macro(MacroDecl),
     Script(ScriptDecl),
@@ -152,7 +151,6 @@ impl Item {
             Item::Broadcast(item) => item.span,
             Item::Costume(item) => item.span,
             Item::Sound(item) => item.span,
-            Item::Proc(item) => item.span,
             Item::Fn(item) => item.span,
             Item::Macro(item) => item.span,
             Item::Script(item) => item.span,
@@ -168,7 +166,6 @@ impl Item {
             Item::Struct(item) => item.public,
             // A watch is a configuration, not an item another file imports.
             Item::Watch(_) => false,
-            Item::Proc(item) => item.public,
             Item::Fn(item) => item.public,
             Item::Macro(item) => item.public,
             // A target is the file; broadcasts, costumes and sounds belong to a
@@ -185,7 +182,6 @@ impl Item {
             Item::Const(item) => Some(&item.name),
             Item::Struct(item) => Some(&item.name),
             Item::Watch(_) => None,
-            Item::Proc(item) => Some(&item.name),
             Item::Fn(item) => Some(&item.name),
             Item::Macro(item) => Some(&item.name),
             _ => None,
@@ -204,7 +200,6 @@ impl Item {
             Item::Broadcast(_) => "broadcast",
             Item::Costume(_) => "costume",
             Item::Sound(_) => "sound",
-            Item::Proc(_) => "procedure",
             Item::Fn(_) => "function",
             Item::Macro(_) => "macro",
             Item::Script(_) => "script",
@@ -228,23 +223,24 @@ pub enum TargetKind {
     Sprite,
 }
 
-/// `var score: num = 0;` or `pub var trail: list<num> = [];`
+/// `let score: num = 0;` or `pub let trail: list<num> = [];`
+///
+/// A top-level `let` is long-lived state: it is initialised once after the
+/// green flag and shared when it is `pub`. A `let` inside a block is scoped to
+/// that block. `ty` may be omitted when the initializer makes the type plain.
 #[derive(Clone, Debug)]
 pub struct VarDecl {
     pub public: bool,
     pub name: Ident,
-    pub ty: Ty,
+    pub ty: Option<Ty>,
     pub init: Initializer,
     /// Every decorator written on the line above, in order.
     pub decorators: Vec<Decorator>,
     pub span: Span,
 }
 
-/// `@scratch_global var score: num = 0;` — a decorator on a declaration.
-///
-/// A decorator is written on the line above the item it changes, one per line,
-/// as `@name` or `@name(arg, arg)`. It changes what the compiler emits for that
-/// declaration and nothing about how the name is spelled or used afterwards.
+/// A decorator parsed only so the compiler can point at it when rejecting it;
+/// raven 1.0 has no decorators.
 #[derive(Clone, Debug)]
 pub struct Decorator {
     pub name: Ident,
@@ -253,15 +249,14 @@ pub struct Decorator {
     pub span: Span,
 }
 
-/// What a declaration starts life as. raven does not compute these, because the
-/// editor does not: a computed starting value belongs in a script. The one
-/// exception is a struct, which is built by naming its fields.
+/// What a top-level `let` starts life as. The initializer is evaluated by the
+/// generated green-flag bootstrap, not baked into the project as a constant.
 #[derive(Clone, Debug)]
 pub enum Initializer {
-    Value(Literal),
-    Items(Vec<Literal>),
-    /// `Point { x: 0, y: 0 }` — a struct's fields, in the order written.
-    Fields(Vec<(Ident, Expr)>),
+    Value(Expr),
+    Items(Vec<Expr>),
+    /// `Point { x: 0, y: 0 }` — the struct's name and its fields.
+    Fields(Ident, Vec<(Ident, Expr)>),
 }
 
 impl VarDecl {
@@ -288,12 +283,9 @@ pub struct StructDecl {
 
 /// `watch score, best;`
 ///
-/// A raven `var` is a cell of the virtual memory system, so the editor has
-/// nothing to show for it. Naming it here declares a **monitor hook**: a real
-/// Scratch variable of the same name, whose monitor starts visible, and which
-/// every write to the cell keeps in step. It is one of the two ways raven
-/// declares a Scratch variable — the other is a `@scratch_global` or
-/// `@scratch_sprite` decorator, which moves the storage itself into Scratch.
+/// A raven `let` is a cell of the virtual memory system, so the editor has
+/// nothing to show for it. Monitors are parsed only so the compiler can reject
+/// them; raven 1.0 never declares a Scratch variable.
 #[derive(Clone, Debug)]
 pub struct WatchDecl {
     pub names: Vec<Ident>,
@@ -324,21 +316,25 @@ pub struct BroadcastDecl {
     pub span: Span,
 }
 
-/// `costume "idle" = "assets/idle.svg" center 32 32;`
+/// `costume "idle" = "assets/idle.svg" { center: [32, 32], bitmapResolution: 2 };`
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CostumeDecl {
     pub name: String,
     pub path: String,
     pub center: Option<(String, String)>,
+    pub bitmap_resolution: Option<u32>,
     pub span: Span,
     pub path_span: Span,
 }
 
-/// `sound "beep" = "assets/beep.wav";`
+/// `sound "beep" = "assets/beep.wav" { format: "wav", rate: 44100, sampleCount: 12000 };`
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SoundDecl {
     pub name: String,
     pub path: String,
+    pub format: Option<String>,
+    pub rate: Option<u32>,
+    pub sample_count: Option<u32>,
     pub span: Span,
     pub path_span: Span,
 }
@@ -382,39 +378,21 @@ impl Literal {
 // Definitions
 // ---------------------------------------------------------------------------
 
-/// `proc zigzag(degrees: num, steps: num) -> num warp { … }`
-#[derive(Clone, Debug)]
-pub struct ProcDecl {
-    pub public: bool,
-    pub name: Ident,
-    pub params: Vec<Param>,
-    /// `Some` when the procedure declares `-> ty` and may be called in
-    /// expression position.
-    pub ret: Option<Ty>,
-    pub warp: bool,
-    pub body: Block,
-    pub span: Span,
-}
-
-/// A `proc` parameter: a Scratch custom-block argument, with its reporter kind
-/// decided by the declared type.
-#[derive(Clone, Debug)]
-pub struct Param {
-    pub name: Ident,
-    pub ty: Scalar,
-    pub span: Span,
-}
-
-/// `fn hypot(a: num, b: num) -> num { … }`
+/// `fn hypot(a: num, b: num) -> num { let t = a * a; t + b * b }`
 ///
-/// An `fn` is a macro with an expression body; see [`MacroDecl`].
+/// An `fn` is a run-time function lowered through the VMS: its parameters are
+/// scalars, its return type may be a scalar or a `struct`, and its body is a
+/// block with an optional final expression. `warp` asks Scratch to run the
+/// custom block without screen refreshes.
 #[derive(Clone, Debug)]
 pub struct FnDecl {
     pub public: bool,
     pub name: Ident,
     pub params: Vec<TypedParam>,
-    pub ret: Ty,
-    pub body: Expr,
+    pub ret: Option<Ty>,
+    pub warp: bool,
+    pub body: Block,
+    pub tail: Option<Expr>,
     pub span: Span,
 }
 
@@ -531,9 +509,9 @@ pub enum Stmt {
     /// `x += e;` — a core form, because a Scratch variable and a VMS cell change
     /// by different blocks.
     CompoundAssign(CompoundAssignStmt),
-    /// `return e;` inside a `proc` body.
+    /// `return e;` inside an `fn` body.
     Return(ReturnStmt),
-    /// A call in statement position: a `proc`, a command function from the
+    /// A call in statement position: an `fn`, a command function from the
     /// standard library, or one of the body-taking blocks.
     Call(CallStmt),
     /// `receiver.method(args);` — a VMS method used for its effect.
@@ -545,8 +523,8 @@ pub enum Stmt {
     /// `$body;` inside a macro body: the statements a `block` parameter stands
     /// for.
     Param(Ident),
-    /// `var x: num = 0;` inside a macro body: a hygienic temporary. Outside a
-    /// macro this is an error, because Scratch variables belong to a target.
+    /// A hygienic macro temporary. The surface language has no `var` keyword;
+    /// block-scoped bindings are `let` statements.
     Var(VarDecl),
 }
 
@@ -598,7 +576,7 @@ pub struct CompoundAssignStmt {
     pub span: Span,
 }
 
-/// `return;` or `return e;` — only valid inside a `proc` body.
+/// `return;` or `return e;` — only valid inside an `fn` body.
 #[derive(Clone, Debug)]
 pub struct ReturnStmt {
     /// `None` for a bare `return;`.
@@ -756,7 +734,7 @@ pub enum Expr {
     },
     /// `Point { x: 0, y: 0 }` — a struct's fields, in the order written. A
     /// struct is a place, so this is only valid where a place is being made:
-    /// the initializer of a `let` or a `var`.
+    /// the initializer of a `let`.
     Struct {
         name: Ident,
         fields: Vec<(Ident, Expr)>,
@@ -812,9 +790,7 @@ pub enum InterpPart {
     Hole(Expr),
 }
 
-/// A call: a standard-library function, an `fn`, or a `proc` used in an
-/// expression (which is an error, but is reported by the checker rather than the
-/// parser).
+/// A call: a standard-library function or an `fn`.
 #[derive(Clone, Debug)]
 pub struct CallExpr {
     pub callee: Path,

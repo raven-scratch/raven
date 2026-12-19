@@ -82,7 +82,7 @@ sprite "Board" {
     const TRIES: num = 3;
 
     /// The cell the player is on, 1..81.
-    var cursor: num = 1;
+    let cursor: num = 1;
 
     /// The wave that runs when a line, a box or the whole board is finished.
     ///
@@ -91,26 +91,26 @@ sprite "Board" {
     /// group instead of appearing all at once. `flash_step` is the animation's
     /// clock, and a negative value means no wave is running — which is what
     /// `redraw` reads before it draws any tint at all.
-    var flash_cells: list<num> = [];
-    var flash_order: list<num> = [];
-    var flash_step: num = -1;
+    let flash_cells: list<num> = [];
+    let flash_order: list<num> = [];
+    let flash_step: num = -1;
 
     /// The waves waiting to be played, and `BOARD` as the entry that means the
     /// whole board rather than one of the twenty-seven units.
-    var queue: list<num> = [];
+    let queue: list<num> = [];
     const BOARD: num = 100;
 
     /// Which of the twenty-seven units have already had their wave, so a cell
     /// that is cleared and filled again does not set one off twice.
-    var marked: list<num> = [];
+    let marked: list<num> = [];
 
     /// The finished grid the puzzle was cut from, and the puzzle itself.
-    var solution: list<num> = [];
-    var puzzle: list<num> = [];
+    let solution: list<num> = [];
+    let puzzle: list<num> = [];
 
     /// What the board shows and whether each cell is a given: 81 of each.
-    var cells: list<num> = [];
-    var locked: list<num> = [];
+    let cells: list<num> = [];
+    let locked: list<num> = [];
 
     /// The clue count each difficulty aims for, indexed by the level the menu
     /// chose: the first item is easy, so `targets[level]` is the entry's number.
@@ -119,7 +119,7 @@ sprite "Board" {
     /// which the randomness of the order decides, so a deal can come out a few
     /// clues richer than the number here. The generator never removes a cell it
     /// cannot justify, so it takes what it can get.
-    var targets: list<num> = [50, 44, 40];
+    let targets: list<num> = [50, 44, 40];
 
     // The tables every cell lookup goes through.
     //
@@ -129,54 +129,54 @@ sprite "Board" {
     // single list read. `units` holds the nine cells of each of the twenty-seven
     // units, in the order the three `*_uid` functions name them: rows first,
     // then columns, then boxes.
-    var rows: list<num> = [];
-    var cols: list<num> = [];
-    var boxes: list<num> = [];
-    var peers: list<num> = [];
-    var units: list<num> = [];
+    let rows: list<num> = [];
+    let cols: list<num> = [];
+    let boxes: list<num> = [];
+    let peers: list<num> = [];
+    let units: list<num> = [];
 
     // Scratch's own scratch space, used by one routine at a time.
-    var order: list<num> = [];
-    var temp3: list<num> = [];
-    var temp9: list<num> = [];
-    var row_order: list<num> = [];
-    var col_order: list<num> = [];
+    let order: list<num> = [];
+    let temp3: list<num> = [];
+    let temp9: list<num> = [];
+    let row_order: list<num> = [];
+    let col_order: list<num> = [];
 
     // ---------------------------------------------------------------------
     // Index arithmetic
     // ---------------------------------------------------------------------
 
-    fn row_of(i: num) -> num {
+    fn row_of(i: num) -> num warp {
         floor((i - 1) / 9)
     }
 
-    fn col_of(i: num) -> num {
+    fn col_of(i: num) -> num warp {
         (i - 1) % 9
     }
 
-    fn cell_x(c: num) -> num {
+    fn cell_x(c: num) -> num warp {
         LEFT + c * CELL + CELL / 2
     }
 
-    fn cell_y(r: num) -> num {
+    fn cell_y(r: num) -> num warp {
         TOP - r * CELL - CELL / 2
     }
 
     /// Whether two cells share a row, a column or a box, which is what makes
     /// them peers.
-    fn same_unit(a: num, b: num) -> bool {
+    fn same_unit(a: num, b: num) -> bool warp {
         rows[a] == rows[b] || cols[a] == cols[b] || boxes[a] == boxes[b]
     }
 
-    fn row_uid(i: num) -> num {
+    fn row_uid(i: num) -> num warp {
         rows[i] + 1
     }
 
-    fn col_uid(i: num) -> num {
+    fn col_uid(i: num) -> num warp {
         cols[i] + 10
     }
 
-    fn box_uid(i: num) -> num {
+    fn box_uid(i: num) -> num warp {
         boxes[i] + 19
     }
 
@@ -186,7 +186,7 @@ sprite "Board" {
 
     /// Build the five lookup tables. This runs once per run of the project, and
     /// every loop in the generator and in the solver is a read of one of them.
-    proc build_tables() warp {
+    fn build_tables() warp {
         rows.clear();
         cols.clear();
         boxes.clear();
@@ -234,7 +234,7 @@ sprite "Board" {
     // ---------------------------------------------------------------------
 
     /// Fill `temp3` with the numbers 1..3 in a random order.
-    proc shuffle3() warp {
+    fn shuffle3() warp {
         temp3.clear();
         temp3.push(1);
         temp3.push(2);
@@ -251,7 +251,7 @@ sprite "Board" {
 
     /// Fill `temp9` with the digits 1..9 in a random order. The digits are
     /// permuted as a set, which is what keeps a grid valid.
-    proc shuffle9() warp {
+    fn shuffle9() warp {
         temp9.clear();
         for i in 1..=9 {
             temp9.push(i);
@@ -268,7 +268,7 @@ sprite "Board" {
 
     /// A random ordering of the rows that keeps each band of three together, so
     /// the grid stays valid.
-    proc pick_rows() warp {
+    fn pick_rows() warp {
         row_order.clear();
         let band = 0;
         repeat_until band > 2 {
@@ -283,7 +283,7 @@ sprite "Board" {
     }
 
     /// The same for the columns, keeping each stack together.
-    proc pick_cols() warp {
+    fn pick_cols() warp {
         col_order.clear();
         let stack = 0;
         repeat_until stack > 2 {
@@ -304,7 +304,7 @@ sprite "Board" {
     /// nine digits are the three transformations that keep every grid valid, so
     /// composing them with a random one of each gives a random finished grid
     /// without a single wrong placement to take back.
-    proc build_solution() warp {
+    fn build_solution() warp {
         pick_rows();
         pick_cols();
         shuffle9();
@@ -319,7 +319,7 @@ sprite "Board" {
     }
 
     /// Whether cell `i` can still take digit `d`: no peer of it holds `d`.
-    proc could_hold(i: num, d: num) -> bool warp {
+    fn could_hold(i: num, d: num) -> bool warp {
         for j in 0..20 {
             let p = peers[(i - 1) * 20 + j + 1];
             if puzzle[p] == d {
@@ -331,7 +331,7 @@ sprite "Board" {
 
     /// Whether digit `d` can go nowhere but cell `i` in unit `uid`, which makes
     /// `i` the only home for it there.
-    proc only_home(uid: num, i: num, d: num) -> bool {
+    fn only_home(uid: num, i: num, d: num) -> bool warp {
         let rivals = 0;
         for k in 1..=9 {
             let p = units[(uid - 1) * 9 + k];
@@ -356,7 +356,7 @@ sprite "Board" {
     /// a bit per peer. Two peers can hold the same digit, and a running sum
     /// counts it twice — which can make a two-candidate cell look like a
     /// one-candidate cell and let a guess through. A count cannot.
-    proc forced(i: num, d: num) -> bool warp {
+    fn forced(i: num, d: num) -> bool warp {
         let open = 0;
         let x = 1;
         repeat_until x > 9 || open > 1 {
@@ -385,7 +385,7 @@ sprite "Board" {
     }
 
     /// A random ordering of the 81 cells, for the order they are dug in.
-    proc shuffle_order() warp {
+    fn shuffle_order() warp {
         let i = 2;
         repeat_until i > order.len() {
             let j = operators::random(1, i);
@@ -406,7 +406,7 @@ sprite "Board" {
     /// the digging only stops when a whole pass takes nothing away. Every
     /// removal is still forced at the moment it happens, so the guarantee is
     /// untouched — a later pass can only make a cell forced that was not before.
-    proc dig(target: num) warp {
+    fn dig(target: num) warp {
         puzzle.clear();
         for i in 1..=81 {
             puzzle.push(solution[i]);
@@ -449,7 +449,7 @@ sprite "Board" {
     }
 
     /// Whether all nine cells of unit `uid` are clues.
-    proc full_unit(uid: num) -> bool warp {
+    fn full_unit(uid: num) -> bool warp {
         for k in 1..=9 {
             if puzzle[units[(uid - 1) * 9 + k]] == 0 {
                 return false;
@@ -467,7 +467,7 @@ sprite "Board" {
     /// reason is worth writing down: with the unit full, any of its cells
     /// becomes the only empty cell in that unit, so the hidden-single test
     /// passes for it and the removal cannot cost the guarantee.
-    proc open_units() warp {
+    fn open_units() warp {
         let uid = 1;
         repeat_until uid > 27 {
             if full_unit(uid) {
@@ -524,7 +524,7 @@ sprite "Board" {
     /// restarted wave would find the clock of the dead one still up and return
     /// without resetting it, leaving the board tinted for good. Taking the clock
     /// unconditionally is what makes a restart mean "start this group now".
-    proc wave() {
+    fn wave() {
         flash_step = 0;
         repeat_until flash_step > SPAN + 8 * STAGGER {
             redraw();
@@ -537,7 +537,7 @@ sprite "Board" {
 
     /// Set the group off: every cell of unit `uid`, with a start delay that
     /// walks the unit, so the tint crosses it rather than blinking as a block.
-    proc setup_unit(uid: num) warp {
+    fn setup_unit(uid: num) warp {
         flash_cells.clear();
         flash_order.clear();
         for k in 1..=9 {
@@ -556,7 +556,7 @@ sprite "Board" {
     }
 
     /// The whole board, sweeping down it a row at a time.
-    proc setup_board() warp {
+    fn setup_board() warp {
         flash_cells.clear();
         flash_order.clear();
         for i in 1..=81 {
@@ -566,7 +566,7 @@ sprite "Board" {
     }
 
     /// Whether every cell of unit `uid` holds a value.
-    proc unit_done(uid: num) -> bool warp {
+    fn unit_done(uid: num) -> bool warp {
         for k in 1..=9 {
             if cells[units[(uid - 1) * 9 + k]] == 0 {
                 return false;
@@ -588,7 +588,7 @@ sprite "Board" {
     ///
     /// Each unit is marked as it is queued, so a cell that is somehow written
     /// twice does not set the same wave off again.
-    proc queue_waves(cell: num) warp {
+    fn queue_waves(cell: num) warp {
         let uid = row_of(cell) + 1;
         if unit_done(uid) && marked[uid] == 0 {
             marked[uid] = 1;
@@ -615,14 +615,14 @@ sprite "Board" {
 
     /// The menu, which is what the project opens on and what a finished run
     /// comes back to. Nothing is drawn on the pen layer but the HUD's text.
-    proc menu() warp {
+    fn menu() warp {
         state = 0;
         sel = 1;
         redraw();
     }
 
     /// Move the menu's marker, stopping at the ends rather than wrapping.
-    proc move_sel(step: num) warp {
+    fn move_sel(step: num) warp {
         if state != 0 {
             return;
         }
@@ -641,7 +641,7 @@ sprite "Board" {
     /// would interleave, and the generator's scratch lists are shared. It also
     /// takes the board off the screen, which is what makes the wait look like
     /// something happening rather than a frozen puzzle.
-    proc start(level: num) {
+    fn start(level: num) {
         if state != 0 {
             return;
         }
@@ -690,7 +690,7 @@ sprite "Board" {
 
     /// Whether every cell is filled. Only a correct entry is ever written, so a
     /// full board is a solved board.
-    proc solved() -> bool {
+    fn solved() -> bool warp {
         for i in 1..=81 {
             if cells[i] == 0 {
                 return false;
@@ -699,13 +699,13 @@ sprite "Board" {
         return true;
     }
 
-    proc win() warp {
+    fn win() warp {
         state = 2;
         seconds = floor(sensing::timer());
         redraw();
     }
 
-    proc lose() warp {
+    fn lose() warp {
         state = 3;
         sound::play("lose");
         redraw();
@@ -724,7 +724,7 @@ sprite "Board" {
     /// that is still running swallows the next press of that key — so the win
     /// card is the wave thread's job, and this returns before the board has
     /// finished celebrating.
-    proc place(d: num) warp {
+    fn place(d: num) warp {
         if state != 1 {
             return;
         }
@@ -753,7 +753,7 @@ sprite "Board" {
         }
     }
 
-    proc move_cursor(dr: num, dc: num) warp {
+    fn move_cursor(dr: num, dc: num) warp {
         if state != 1 {
             return;
         }
@@ -769,7 +769,7 @@ sprite "Board" {
     // Drawing
     // ---------------------------------------------------------------------
 
-    proc given_face(d: num) warp {
+    fn given_face(d: num) warp {
         match d {
             1 => { looks::switch_costume_to("given1"); },
             2 => { looks::switch_costume_to("given2"); },
@@ -783,7 +783,7 @@ sprite "Board" {
         }
     }
 
-    proc user_face(d: num) warp {
+    fn user_face(d: num) warp {
         match d {
             1 => { looks::switch_costume_to("user1"); },
             2 => { looks::switch_costume_to("user2"); },
@@ -799,7 +799,7 @@ sprite "Board" {
 
     /// The grid itself, drawn with the pen. Every third line is the frame of a
     /// box, so it is the thick one.
-    proc draw_grid() warp {
+    fn draw_grid() warp {
         pen::set_pen_color_to_color("#333333");
         for k in 0..=9 {
             if k % 3 == 0 {
@@ -833,7 +833,7 @@ sprite "Board" {
     /// and the ghost effect is put back to none at the top because a stamp
     /// carries the sprite's effects into the layer — a wave left at full ghost
     /// would make every later stamp invisible.
-    proc redraw() warp {
+    fn redraw() warp {
         pen::clear();
         looks::set_effect_to(Effect::Ghost, 0);
         if state != 1 {
@@ -890,7 +890,7 @@ sprite "Board" {
 
     /// Park on a transparent pixel in the corner and ask the HUD to paint. Both
     /// sprites park on the same pixel: nothing of either is ever visible.
-    proc broadcast_hud() warp {
+    fn broadcast_hud() warp {
         motion::go_to_xy(-235, 175);
         looks::switch_costume_to("dot");
         events::broadcast("hud");

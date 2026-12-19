@@ -18,7 +18,7 @@
 // Every parameter here is spelled `pf_something`, and that is not a style. A
 // module is compiled into each target that uses it, a procedure parameter does
 // not survive that as a local, and the consuming project's own variables win the
-// name: with a parameter called `text`, a project that has `var text` in the
+// name: with a parameter called `text`, a project that has `let text` in the
 // sprite that draws gets *its* text inside the procedure, and a find asks for
 // the wrong glyph. Nothing warns. The prefix is what makes a name this file
 // picks unwinnable, so the library cannot be broken by what its caller called
@@ -117,7 +117,7 @@ pub const PF_SHEET_SAY_EM: num = 16;
 /// glyph, so the call costs nothing that matters. It is `pub` because a module
 /// exports its public items and drops the rest, so a private one would be gone
 /// by the time another procedure in the same file called it.
-pub proc stroke_width(pf_em: num) -> num warp {
+pub fn stroke_width(pf_em: num) -> num warp {
     let pen: num = ceil(pf_em / FONT_ROWS);
     if pen < 1 {
         pen = 1;
@@ -138,7 +138,7 @@ pub proc stroke_width(pf_em: num) -> num warp {
 /// no number survives, which leaves Scratch's comparison the case-insensitive
 /// string one the sort is in. The sentinel is the same on both sides, so it
 /// moves no key.
-pub proc find_glyph(pf_key: str) -> num warp {
+pub fn find_glyph(pf_key: str) -> num warp {
     let want: str = operators::join(PF_KEY, pf_key);
     let lo: num = 1;
     let hi: num = font_chars.len();
@@ -168,7 +168,7 @@ pub proc find_glyph(pf_key: str) -> num warp {
 ///
 /// This is what a find in the sheet is built on, and it is the same search the
 /// text goes through, so a character that draws draws at the page it finds.
-pub proc glyph_of(pf_text: str) -> num warp {
+pub fn glyph_of(pf_text: str) -> num warp {
     if operators::length(pf_text) == 0 {
         return 0;
     }
@@ -183,12 +183,12 @@ pub proc glyph_of(pf_text: str) -> num warp {
 }
 
 /// Which sheet page a glyph is on.
-pub proc glyph_page(pf_g: num) -> num warp {
+pub fn glyph_page(pf_g: num) -> num warp {
     return floor((pf_g - 1) / PF_SHEET_CELLS) + 1;
 }
 
 /// How many pages the sheet has.
-pub proc sheet_pages() -> num warp {
+pub fn sheet_pages() -> num warp {
     return glyph_page(font_chars.len());
 }
 
@@ -202,7 +202,7 @@ pub proc sheet_pages() -> num warp {
 ///
 /// The x and the y are both set while the pen is up, so the move between two
 /// rows is an x move then a y move and never a diagonal.
-pub proc ink_glyph(pf_g: num, pf_x: num, pf_y: num, pf_scale: num, pf_pen: num) warp {
+pub fn ink_glyph(pf_g: num, pf_x: num, pf_y: num, pf_scale: num, pf_pen: num) warp {
     let first: num = font_at[pf_g];
     let count: num = font_runs[pf_g];
     let half: num = pf_pen / 2;
@@ -238,7 +238,7 @@ pub proc ink_glyph(pf_g: num, pf_x: num, pf_y: num, pf_scale: num, pf_pen: num) 
 
 /// One glyph, from the left of its pen origin, on its baseline. The size is the
 /// em box, which is what the font's numbers are fractions of.
-pub proc glyph(pf_g: num, pf_x: num, pf_y: num, pf_em: num, pf_colour: str) warp {
+pub fn glyph(pf_g: num, pf_x: num, pf_y: num, pf_em: num, pf_colour: str) warp {
     pen::set_pen_color_to_color(num(pf_colour));
     let pen: num = stroke_width(pf_em);
     pen::set_pen_size_to(pen);
@@ -252,7 +252,7 @@ pub proc glyph(pf_g: num, pf_x: num, pf_y: num, pf_em: num, pf_colour: str) warp
 /// of 0 is no wrap at all. A character the font does not carry advances half an
 /// em and draws nothing, so a missing glyph leaves a gap rather than a hole in
 /// the line.
-pub proc draw_text(pf_content: str, pf_x: num, pf_y: num, pf_em: num, pf_colour: str, pf_wide: num) warp {
+pub fn draw_text(pf_content: str, pf_x: num, pf_y: num, pf_em: num, pf_colour: str, pf_wide: num) warp {
     // A colour input is a number to raven and a `#rrggbb` string to Scratch,
     // which parses one the same way it parses the picker's own value.
     pen::set_pen_color_to_color(num(pf_colour));
@@ -366,7 +366,7 @@ pub proc draw_text(pf_content: str, pf_x: num, pf_y: num, pf_em: num, pf_colour:
 }
 
 /// One straight pen line from a to b, set while the pen is up.
-pub proc stroke(pf_x0: num, pf_y0: num, pf_x1: num, pf_y1: num) warp {
+pub fn stroke(pf_x0: num, pf_y0: num, pf_x1: num, pf_y1: num) warp {
     motion::set_x(pf_x0);
     motion::set_y(pf_y0);
     pen::pen_down();
@@ -385,7 +385,7 @@ pub proc stroke(pf_x0: num, pf_y0: num, pf_x1: num, pf_y1: num) warp {
 ///
 /// `pf_note` is a line drawn under the page in the accent ink; the empty string
 /// draws nothing. It is where a find says what it found.
-pub proc draw_sheet(pf_page: num, pf_mark: num, pf_note: str, pf_colour: str, pf_accent: str) warp {
+pub fn draw_sheet(pf_page: num, pf_mark: num, pf_note: str, pf_colour: str, pf_accent: str) warp {
     pen::clear();
     let em: num = PF_SHEET_EM;
     let scale: num = em / FONT_ROWS;

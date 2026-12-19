@@ -1,7 +1,7 @@
 # Troubleshooting
 
-raven-asm tries to make every failure point at something you can change. This page
-collects the messages you are most likely to meet.
+Diagnostics name the source location and usually suggest a correction. This page
+lists common raven-asm messages and their causes.
 
 ## `unknown block`
 
@@ -116,9 +116,9 @@ sound or script. Two ways out:
 
 ## `is already a global variable, so this one would shadow it`
 
-A sprite is declaring a variable whose name the stage already uses. Scratch would
-let both exist; raven-asm refuses, because every later reference would be ambiguous.
-Rename one, or drop the local declaration and use the global.
+A sprite is declaring a variable whose name the stage already uses. raven-asm
+requires variable names to be unambiguous within a target; rename one, or drop
+the local declaration and use the global variable.
 
 ## `duplicate global …`
 
@@ -144,22 +144,22 @@ proc hop(height: num) { }         // fine
 
 ## `is declared ..., so ... cannot read it`
 
-The argument-reporter block has to match the parameter's type: `: bool` is read
+The argument-reporter block must match the parameter's type: `: bool` is read
 with `argument_reporter_boolean`, and `: str` / `: num` with
 `argument_reporter_string_number`. Mixing them would emit a block of the wrong
-shape, so it is refused rather than quietly compiled.
+shape and is rejected.
 
 ## `is a Scratch block, so it cannot also be a procedure`
 
 A procedure call is a bare name, so a procedure that reuses a block's name would
-silently take over that block in every script of the target. Rename it;
-`raven-asm catalog` lists every name that is already taken.
+take over that block in every script of the target. Rename it; `raven-asm
+catalog` lists existing names.
 
 ## `cannot work out the size of \`…\`, so its rotation centre is unknown`
 
-The image header or the SVG has no usable dimensions, and raven-asm refuses to
-guess: the rotation centre is what every motion block turns around. Give the image
-a `width` and `height`, or a `viewBox`, or add an explicit centre:
+The image header or the SVG has no usable dimensions. The rotation centre is
+required for motion blocks. Give the image a `width` and `height`, or a
+`viewBox`, or add an explicit centre:
 
 ```rasm
 costume "weird" = "assets/weird.svg" center 64 64;
@@ -189,19 +189,16 @@ it reads.
 
 ## `is a PNG image but its extension says it is a JPG image`
 
-Assets are checked against their extension when they are loaded, because a project
-that builds and then fails to open is worse than one that does not build. Rename
-the file to match what it actually is, or declare the right path.
+Asset bytes are checked against the file extension when loaded. Rename the file
+to match its actual format, or declare the correct path.
 
 ## The project opens, but a block does nothing
 
 Check whether the block is marked **extended** in the reference. `control_while`,
 `control_for_each`, `control_all_at_once`, the counter blocks and
 `sensing_online` do not exist in the vanilla Scratch editor; they run on
-TurboWarp and on the extended VM raven-asm is tested against. raven-asm warns at
-build time when you use one; `raven-asm build --strict` turns that warning into an
-error, so a build that must run in the vanilla editor cannot be produced by
-accident.
+TurboWarp only. raven-asm rejects them, so a project that passes a build is
+vanilla Scratch 3.
 
 If a block is missing a dropdown value, the costume or backdrop it names may
 have been moved. raven-asm checks those names at compile time, so a successful build

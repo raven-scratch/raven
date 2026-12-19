@@ -12,9 +12,9 @@
 //! * a project that is not vanilla Scratch 3 is refused before anything is
 //!   written, because a TurboWarp block has no raven-asm spelling at all;
 //! * a name that is not an identifier is replaced by [`crate::names::encode`];
-//! * Scratch comments, costume `bitmapResolution` and monitors that watch a
-//!   reporter rather than a variable have no raven-asm syntax, so they are
-//!   reported as warnings and dropped.
+//! * Scratch comments and monitors that watch a reporter rather than a
+//!   variable have no raven-asm syntax, so they are reported as warnings and
+//!   dropped.
 
 use crate::error::{Error, Result, Warning};
 use crate::names::{self, Names};
@@ -193,6 +193,7 @@ pub fn decompile(sb3: &[u8], name: &str) -> Result<Decompiled> {
         let plan = TargetPlan {
             is_stage,
             name: target.name.clone(),
+            state: state_block(target, is_stage),
             vars,
             lists,
             costumes: target.costumes.clone(),
@@ -249,6 +250,7 @@ pub fn decompile(sb3: &[u8], name: &str) -> Result<Decompiled> {
                 text.push_str(&format!("    broadcast {};\n", quote(message)));
             }
         }
+        text.push_str(&plan.state);
         text.push_str(&body.declarations);
         text.push_str(&body.body);
         text.push_str("}\n");
@@ -288,21 +290,6 @@ pub fn decompile(sb3: &[u8], name: &str) -> Result<Decompiled> {
             Warning::new(format!("{comments} Scratch comment(s) were dropped"))
                 .note(CANNOT_WRITE)
                 .note("raven-asm has no comment blocks"),
-        );
-    }
-    let bitmap: usize = project
-        .targets
-        .iter()
-        .flat_map(|target| target.costumes.iter())
-        .filter(|costume| costume.bitmap_resolution.is_some_and(|value| value != 1))
-        .count();
-    if bitmap > 0 {
-        warnings.push(
-            Warning::new(format!(
-                "{bitmap} costume(s) are drawn at a bitmap resolution other than 1"
-            ))
-            .note(CANNOT_WRITE)
-            .note("raven-asm always writes `bitmapResolution` 1"),
         );
     }
     let all_monitors = raw
@@ -463,12 +450,44 @@ struct ReadTarget {
     sounds: Vec<ReadAsset>,
     #[serde(default)]
     comments: BTreeMap<String, Value>,
+    #[serde(rename = "currentCostume", default)]
+    current_costume: Option<u32>,
+    #[serde(default)]
+    volume: Option<f64>,
+    #[serde(default)]
+    tempo: Option<u32>,
+    #[serde(rename = "videoTransparency", default)]
+    video_transparency: Option<u32>,
+    #[serde(rename = "videoState", default)]
+    video_state: Option<String>,
+    #[serde(rename = "textToSpeechLanguage", default)]
+    text_to_speech_language: Option<Option<String>>,
+    #[serde(default)]
+    visible: Option<bool>,
+    #[serde(default)]
+    x: Option<f64>,
+    #[serde(default)]
+    y: Option<f64>,
+    #[serde(default)]
+    size: Option<f64>,
+    #[serde(default)]
+    direction: Option<f64>,
+    #[serde(default)]
+    draggable: Option<bool>,
+    #[serde(rename = "rotationStyle", default)]
+    rotation_style: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
 struct ReadAsset {
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    rate: Option<u32>,
+    #[serde(rename = "sampleCount", default)]
+    sample_count: Option<u32>,
     #[serde(rename = "bitmapResolution", default)]
     bitmap_resolution: Option<u32>,
     #[serde(default)]
@@ -772,6 +791,7 @@ fn string_list(value: Option<&Value>) -> Option<Vec<String>> {
 struct TargetPlan {
     is_stage: bool,
     name: String,
+    state: String,
     vars: Vec<Sym>,
     lists: Vec<Sym>,
     costumes: Vec<ReadAsset>,
@@ -926,16 +946,30 @@ fn declarations(
         if let (Some(x), Some(y)) = (costume.rotation_x, costume.rotation_y) {
             line.push_str(&format!(" center {} {}", number(x), number(y)));
         }
+        if let Some(resolution) = costume.bitmap_resolution {
+            if resolution != 1 {
+                line.push_str(&format!(" bitmapResolution {resolution}"));
+            }
+        }
         line.push_str(";\n");
         out.push_str(&line);
     }
     for sound in &plan.sounds {
         let asset = format!("{}/{}", crate::identity::ASSET_DIR, sound.md5ext);
-        out.push_str(&format!(
-            "    sound {} = {};\n",
-            quote(&sound.name),
-            quote(&asset)
-        ));
+        let mut line = format!("    sound {} = {}", quote(&sound.name), quote(&asset));
+        if let Some(format) = &sound.format {
+            if !format.is_empty() {
+                line.push_str(&format!(" format {}", quote(format)));
+            }
+        }
+        if let Some(rate) = sound.rate {
+            line.push_str(&format!(" rate {rate}"));
+        }
+        if let Some(sample_count) = sound.sample_count {
+            line.push_str(&format!(" sampleCount {sample_count}"));
+        }
+        line.push_str(";\n");
+        out.push_str(&line);
     }
     out.push('\n');
     Ok((out, matched))
@@ -972,6 +1006,90 @@ fn monitor_suffix(info: Option<&MonitorInfo>, is_list: bool) -> String {
             out.push_str(" continuous");
         }
     }
+    out
+}
+
+/// The target's initial state, written only where it differs from the state a
+/// new target has. The order is fixed so the same project always produces the
+/// same source.
+fn state_block(target: &ReadTarget, is_stage: bool) -> String {
+    let mut entries: Vec<String> = Vec::new();
+    if let Some(value) = target.current_costume {
+        if value != 0 {
+            entries.push(format!("currentCostume = {value}"));
+        }
+    }
+    if let Some(value) = target.volume {
+        if value != 100.0 {
+            entries.push(format!("volume = {}", number(value)));
+        }
+    }
+    if is_stage {
+        if let Some(value) = target.tempo {
+            if value != 60 {
+                entries.push(format!("tempo = {value}"));
+            }
+        }
+        if let Some(value) = target.video_transparency {
+            if value != 50 {
+                entries.push(format!("videoTransparency = {value}"));
+            }
+        }
+        if let Some(value) = &target.video_state {
+            if value != "off" {
+                entries.push(format!("videoState = {}", quote(value)));
+            }
+        }
+        if let Some(Some(value)) = &target.text_to_speech_language {
+            entries.push(format!("textToSpeechLanguage = {}", quote(value)));
+        }
+    } else {
+        if let Some(value) = target.visible {
+            if !value {
+                entries.push("visible = false".to_string());
+            }
+        }
+        if let Some(value) = target.x {
+            if value != 0.0 {
+                entries.push(format!("x = {}", number(value)));
+            }
+        }
+        if let Some(value) = target.y {
+            if value != 0.0 {
+                entries.push(format!("y = {}", number(value)));
+            }
+        }
+        if let Some(value) = target.size {
+            if value != 100.0 {
+                entries.push(format!("size = {}", number(value)));
+            }
+        }
+        if let Some(value) = target.direction {
+            if value != 90.0 {
+                entries.push(format!("direction = {}", number(value)));
+            }
+        }
+        if let Some(value) = target.draggable {
+            if value {
+                entries.push("draggable = true".to_string());
+            }
+        }
+        if let Some(value) = &target.rotation_style {
+            if value != "all around" {
+                entries.push(format!("rotationStyle = {}", quote(value)));
+            }
+        }
+    }
+    if entries.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("    state {\n");
+    for entry in entries {
+        out.push_str("        ");
+        out.push_str(&entry);
+        out.push_str(";\n");
+    }
+    out.push_str("    }\n");
     out
 }
 
@@ -1216,8 +1334,21 @@ impl Renderer<'_> {
             .map(|(_, rasm, kind)| format!("{rasm}: {}", kind.spelling()))
             .collect::<Vec<_>>()
             .join(", ");
+        let mut canonical = plan.name.clone();
+        for (_, _, kind) in &plan.params {
+            canonical.push_str(" %");
+            canonical.push(kind.proccode_letter());
+        }
+        let proccode = if canonical == plan.proccode {
+            String::new()
+        } else {
+            format!(" proccode {}", quote(&plan.proccode))
+        };
         let warp = if plan.warp { " warp" } else { "" };
-        self.line(1, &format!("proc {}({params}){warp} {{", plan.name));
+        self.line(
+            1,
+            &format!("proc {}({params}){proccode}{warp} {{", plan.name),
+        );
         let saved = std::mem::take(&mut self.params);
         self.params = plan
             .params

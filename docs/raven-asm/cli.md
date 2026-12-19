@@ -33,7 +33,6 @@ raven-asm new my-game --with-module   # also write src/lib/shapes.rasm
 ```sh
 raven-asm build                       # dist/my-game.sb3
 raven-asm build --debug               # also dist/project.json, pretty-printed
-raven-asm build --strict              # refuse extended blocks
 raven-asm build -m path/to/raven-asm.toml
 ```
 
@@ -42,38 +41,26 @@ raven-asm build -m path/to/raven-asm.toml
              2 target(s), 36 block(s), 3 asset(s), 3 monitor(s)
 ```
 
-Warnings are printed to standard error and do not stop the build:
-
-```
-warning: this project uses 2 block(s) that vanilla Scratch does not have
-  = note: control_while, sensing_online
-  = note: these run on TurboWarp and on other extended Scratch runtimes
-```
-
-`--strict` turns that warning into an error, so a project that must open in the
-vanilla editor cannot pick up an extended block by accident. `check` accepts the
-same flag.
+Extended blocks (the TurboWarp-only `control_while`, `control_for_each`, counter
+blocks and `sensing_online`) are compile errors in raven-asm.
 
 ## Optimising
 
-`raven-asm build` emits exactly what you wrote: one statement, one block, always.
-It has no optimiser and no flag to turn one on, because that is the promise the
-language is built on.
+`raven-asm build` emits one block per statement. It does not run an optimiser.
 
-Folding is a **separate program** over a separate input, so running it is your
-decision rather than a compiler's:
+Optimisation is a separate program over a separate input:
 
 ```sh
 raven-opt --manifest-path raven-asm.toml --output optimised/   # a copy
 raven-opt --manifest-path raven-asm.toml --in-place            # over the project
 ```
 
-The output is raven-asm source that `raven-asm build` accepts and that means what
-it meant before, with fewer blocks in it. [What the optimiser
-does](/raven-asm/optimizer) is what it will and will not rewrite.
+The output is raven-asm source accepted by `raven-asm build`, with fewer blocks
+where the rewrites apply. [What the optimiser does](/raven-asm/optimizer)
+describes its rewrites and limits.
 
-`raven` runs it for you, because its macros are already lowerings a reader did not
-write; `raven build --no-optimize` turns it off there.
+`raven` runs the optimiser during a build by default; `raven build --no-optimize`
+turns it off.
 
 ## `raven-asm check`
 
@@ -97,8 +84,7 @@ cleaned.
 
 ## `raven-asm catalog`
 
-The catalog is the same table the compiler uses, so this is the authoritative
-answer to "what can I write?".
+The catalog is generated from the same table the compiler uses.
 
 ```sh
 raven-asm catalog                       # grouped by category, with signatures
@@ -121,7 +107,7 @@ Motion
 ```
 
 The [block reference](/reference/blocks) on this site is generated with
-`raven-asm catalog --markdown`, so it can never drift from the compiler.
+`raven-asm catalog --markdown`.
 
 ## Exit codes
 
@@ -144,13 +130,12 @@ output if you want to.
 
 ## The other direction
 
-raven-asm is reversible, because one statement is one block. `raven-re` reads a
-vanilla Scratch 3 `.sb3` and writes the raven-asm project that reproduces it, then
-compiles it to prove the reversal holds:
+`raven-re` reads a vanilla Scratch 3 `.sb3` and writes a raven-asm project that
+reproduces it, then compiles the result to check it:
 
 ```sh
 raven-re dist/my-game.sb3 --output my-game-asm
 ```
 
-See [What is raven-re?](/raven-re/) for what it refuses and what raven-asm has no
-syntax for.
+See [What is raven-re?](/raven-re/) for input requirements and data that has no
+raven-asm syntax.

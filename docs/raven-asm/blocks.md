@@ -183,11 +183,10 @@ raven-asm bundles the **Pen** and **Music** extensions. Using a `pen_*` or `musi
 block adds the extension to the project automatically; you can also list it in
 `raven-asm.toml` to enable it before anything uses it.
 
-A few blocks in the reference are marked *extended*: they exist in TurboWarp and
-in the extended Scratch VM that raven-asm is verified against, but not in the
-vanilla Scratch editor (`control_while`, `control_for_each`,
-`control_all_at_once`, the counter blocks, and `sensing_online`). Using one
-produces a warning so you know the project needs an extended player.
+The blocks marked *extended* in the reference exist in TurboWarp, not in vanilla
+Scratch 3 (`control_while`, `control_for_each`, `control_all_at_once`, the
+counter blocks, and `sensing_online`). They remain in the catalog so they can be
+recognised, but raven-asm refuses to emit them.
 
 ## Identity and reproducibility
 

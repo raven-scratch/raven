@@ -23,34 +23,32 @@ pub const OVERVIEW: &str = "\n## overview\n\
 #\n\
 # # The law that surprises people\n\
 #\n\
-# A raven program cannot name a Scratch variable. Its `var`s, `let`s, lists and\n\
-# maps are cells of one arena the stage declares (`_vms`), addressed by a\n\
-# constant index chosen at compile time; a script's `let` is a push and a pop on\n\
-# that script's own `_stackN`. There is no `data_variable(\"score\")` to write and\n\
-# no name a running program can look up. The five blocks that name a Scratch\n\
-# variable are refused, with a note saying what to write instead. Two escape\n\
-# hatches exist and both are written down: `watch` declares a visible mirror to\n\
-# be looked at, and `@scratch_global` / `@scratch_sprite` store a declaration in\n\
-# a real Scratch variable or list of its own name. See `memory`.\n\
+# A raven program cannot name a Scratch variable or list. Its top-level and block\n\
+# `let` state, lists, maps and structs live in the VMS: the stage lists `_vms` (fixed cells) and, when\n\
+# needed, `_heap` (growable runs), addressed by constant indices chosen at compile\n\
+# time. There is no `_stackN`, no `_console`, no watch and no decorator; every\n\
+# target and clone shares the same fixed stage lists.\n\
+# The five blocks that name a Scratch variable or list are refused, with a note\n\
+# saying what to write instead. See `memory`.\n\
 #\n\
 # # What a program is made of\n\
 #\n\
 # A `.rav` file declares a target (`stage { … }` or `sprite \"Name\" { … }`) or it\n\
-# declares no target and is a module other files import. Inside a target: `var`,\n\
-# `const`, `costume`, `sound`, `broadcast`, `struct` declarations; `proc`, `fn`,\n\
+# declares no target and is a module other files import. Inside a target: `let`,\n\
+# `const`, `costume`, `sound`, `broadcast`, `struct` declarations; `fn`,\n\
 # `macro` definitions; and `on <hat> { … }` scripts. There is no top-level\n\
 # statement: a loose stack in Scratch never runs, so every statement is inside a\n\
-# script or a `proc` body.\n\
+# script or an `fn` body.\n\
 #\n\
-# # The three ways to make a value\n\
+# # The ways to make a value\n\
 #\n\
-#   fn      a compile-time substitution: inlined at every call site, free at run\n\
-#           time, no statements, so it cannot loop, branch or recurse.\n\
-#   macro   the same mechanism with expression, name and block parameters, and\n\
-#           either an expression or statements as its result.\n\
-#   proc    a real Scratch custom block, defined once and shared by every caller;\n\
-#           it may hold any statement, and with `-> T` it also returns a value\n\
-#           through a cell, costing the call plus a cell read.\n\
+#   fn      a real Scratch custom block with scalar parameters: an optional\n\
+#           result, optional `warp` (off by default) for run-without-screen-\n\
+#           refresh, and a generated VMS result cell or frame when it returns.\n\
+#           It may loop, branch, return and take any scalar parameter.\n\
+#   macro   a compile-time substitution with expression, name and block\n\
+#           parameters, and either an expression or statements as its result.\n\
+#   const   a compile-time named literal; `let` is the state keyword.\n\
 #\n\
 # `while`, `loop`, `for`, `abs`, `floor` and friends are macros in the prelude, so\n\
 # they cost what `costs` says and print like anything else. `f\"…\"`, `match`,\n\
@@ -65,9 +63,8 @@ pub const OVERVIEW: &str = "\n## overview\n\
 #   grammar     the EBNF\n\
 #   syntax      lexical rules, declarations, statements, expressions\n\
 #   types       num, str, bool, list, map, struct; ownership; purity\n\
-#   memory      _vms, _heap, _stackN, watch, decorators\n\
-#   costs       blocks per statement, expression and definition\n\
-#   macros      fn, macro, proc, parameters, hygiene, totality\n\
+#   memory      _vms, _heap and the fixed VMS boundary\n\
+#   macros      fn, macro, parameters, hygiene, totality\n\
 #   modules     use, pub, and what an import duplicates\n\
 #   errors      the diagnostic format, and every class of error with its fix\n\
 #   stdlib      every catalog block by raven name, one line each (generated)\n\
@@ -135,9 +132,9 @@ pub const QUICKSTART: &str = "\n## quickstart\n\
 #\n\
 #     sprite \"Hello\" {\n\
 #         costume \"dot\" = \"assets/dot.svg\";\n\
-#         var count: num = 0;\n\
+#         let count: num = 0;\n\
 #\n\
-#         proc step() { count += 1; }\n\
+#         fn step() { count += 1; }\n\
 #\n\
 #         on flag_clicked {\n\
 #             repeat 3 { step(); }\n\
@@ -195,13 +192,14 @@ pub const WORKFLOW: &str = "\n## workflow\n\
 #\n\
 # # Writing for a machine that will read it back\n\
 #\n\
-# * Put logic that should be shared and free in a `macro` or an `fn`; put logic\n\
-#   that must be a real custom block in a `proc`, and expect one copy per sprite.\n\
+# * Put logic that should be shared and free in a `macro`; an `fn` is a real\n\
+#   Scratch custom block and costs one copy per sprite that calls it.\n\
 # * Prefer `let` over a macro argument when the value comes from a sensor: a\n\
 #   `let` reads the world once, a macro parameter is substituted wherever it is\n\
 #   used.\n\
-# * Keep `warp` on any procedure that must run without yielding. A `warp`\n\
-#   procedure cannot be inlined into a yielding caller, which is observable.\n\
+# * Keep `warp` on any function that must run without yielding. The optimiser\n\
+#   only inlines a call when caller and callee agree on `warp`, because changing\n\
+#   when the project yields is observable.\n\
 # * Nothing is short-circuited. `i != 0 && 10 / i > 1` divides by zero.\n\
 # * A comparison does not chain. `a < b < c` is an error; write `a < b && b < c`.\n\
 # * When a construct is not in this manual, it is not in the language. The\n\

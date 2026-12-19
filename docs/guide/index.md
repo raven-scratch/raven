@@ -1,58 +1,50 @@
-# raven and raven-asm
+# Guide overview
 
-This site documents two languages that share one target and one repository.
+This site documents the tools in the raven repository and the two source
+languages they compile:
 
 | | raven-asm | raven |
 | --- | --- | --- |
 | Source extension | `.rasm` | `.rav` |
 | Manifest | `raven-asm.toml` | `raven.toml` |
-| Binary | `raven-asm` | `raven` |
-| Rule | one statement is exactly one Scratch block | every convenience is a macro or a written lowering, and all of it prints |
+| Command | `raven-asm` | `raven` |
+| Unit of code | one statement is one Scratch block | expressions, statements, declarations and macros |
 | Compiles to | `.sb3` | raven-asm, then `.sb3` |
-| Status | working | working |
+| Reverse compiler | `raven-re` reads `.sb3` into `.rasm` | — |
 
-If you want to know precisely what a project contains, write raven-asm. If you want
-to write it comfortably, write raven — and read the raven-asm it produces.
+## Which one to use
 
-The arrow also runs backwards: `raven-re` reads a vanilla Scratch 3 `.sb3` and
-writes the raven-asm that reproduces it, because one statement is one block means
-one block is one statement.
+`raven-asm` is the lower-level language. It is a text representation of Scratch
+blocks, targets, variables, lists, procedures and assets. Consider it when you
+want direct control over the generated block structure, or when you are
+generating source from another tool.
 
-## Why two languages instead of one
+`raven` is the higher-level language. It adds types, expressions, structured
+control flow, functions with return values, modules, lists, maps, structs and
+compile-time macros. It lowers to raven-asm, and `raven expand` shows the result.
+Consider it for writing application-sized projects by hand.
 
-Most "a language for Scratch" projects are one language with two personalities: a
-comfortable surface and a hidden lowering. The comfortable part is pleasant and
-the hidden part is where the trouble starts — the `.sb3` stops resembling the
-source, error messages point at generated code, and each new convenience has to
-know about every other one.
+Both compile to standard Scratch 3 projects. Projects built by either compiler
+can be opened in the Scratch editor or player. Scratch extensions `pen` and
+`music` are supported.
 
-Splitting the job makes the contract explicit:
+## Repository layout
 
-* **raven-asm** is small enough to read in an afternoon and boring enough to
-  trust. It never rewrites anything, so its output *is* its input, block for
-  block.
-* **raven** is where every convenience lives, and each one is a macro or a
-  keyword with a written lowering. Either way it becomes raven-asm, so the worst a
-  convenience can do is write other raven-asm — which is still code you can read.
+The workspace contains five crates:
 
-That is the whole arrangement: **the interesting layer is allowed to exist
-because the boring layer underneath cannot be surprised by it.**
-
-## The pieces
-
-The repository is a Cargo workspace with four crates:
-
-| Crate | What it holds |
+| Crate | Purpose |
 | --- | --- |
-| `raven-scratch` | The Scratch 3 domain model: the block catalog, the `.sb3` container, deterministic ids, asset hashing, diagnostics. Neither language owns it. |
-| `raven-asm` | The assembly-level language and its compiler. Depends on `raven-scratch`. |
-| `raven` | The high-level language and its compiler. Depends on `raven-scratch` and on `raven-asm`. |
-| `raven-re` | The decompiler: a vanilla Scratch 3 `.sb3` back into raven-asm source. Depends on the same two. |
+| `raven-scratch` | Scratch 3 data model: block catalog, `.sb3` container, deterministic identifiers, assets and diagnostics. |
+| `raven-asm` | raven-asm parser, compiler and CLI. |
+| `raven-opt` | Constant folding, branch simplification and block analysis for raven-asm projects. |
+| `raven` | raven parser, type checker, macro expander, lowering to raven-asm and CLI. |
+| `raven-re` | Scratch `.sb3` reader and raven-asm source generator. |
 
-The dependency edges only ever point in that direction. `raven-asm` does not know
-that `raven` exists, and `raven-scratch` does not know that either of them exists.
+The dependencies form a chain: `raven-scratch` does not depend on the languages,
+the two raven compilers depend on the Scratch model, and `raven` also uses
+`raven-asm` and `raven-opt` as libraries.
 
-## Getting started
+## Install and run
 
 ```sh
 git clone https://github.com/raven-scratch/raven
@@ -60,21 +52,22 @@ cd raven
 cargo install --path crates/raven-asm
 cargo install --path crates/raven
 cargo install --path crates/raven-re
+cargo install --path crates/raven-opt
 ```
 
-The [getting started guide](/guide/getting-started) walks through a first project
-from there.
+During development, use `cargo run -p raven -- <command>` or the equivalent for
+another crate. The [getting started guide](/guide/getting-started) walks through
+creating, building and inspecting a first project.
 
-## Where each language is described
+## Documentation map
 
-* [What is raven-asm?](/raven-asm/) — the one-block rule, the manifest, the CLI.
-* [What is raven?](/raven/) — the surface syntax, the type system, the macro
-  system, and the exact lowering.
-* [What is raven-re?](/raven-re/) — the reverse direction, what it refuses, and
-  what raven-asm has no syntax for.
-* [Design laws](/raven/design) — what raven is not allowed to add over
-  raven-asm, and why.
-* [Block reference](/reference/blocks) — the generated list of every block both
-  languages can reach.
-* [For LLMs](/guide/for-llms) — `raven explain`, and the loop to run when a model
-  writes the raven.
+* [Getting started](/guide/getting-started) — create and build a first project.
+* [For LLMs](/guide/for-llms) — `raven explain` and the check/expand/build loop.
+* [raven-asm](/raven-asm/) — manifest, target files, syntax, blocks, assets,
+  variables, procedures, modules, optimisation and CLI.
+* [raven](/raven/) — syntax, types, memory layout, modules, macros, standard
+  library, lowering and CLI.
+* [raven-re](/raven-re/) — reversing a `.sb3` and the data raven-asm does not
+  represent.
+* [Block reference](/reference/blocks) — generated from the catalog used by the
+  compilers.

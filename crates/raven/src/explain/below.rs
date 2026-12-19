@@ -434,10 +434,8 @@ pub fn asm_project() -> String {
          # # Checking a project\n\
          #\n\
          #   {crate} check                 parse and validate; writes nothing\n\
-         #   {crate} check --strict        also refuse blocks vanilla Scratch cannot run\n\
          #   {crate} build                 write {out}/<name>.sb3\n\
          #   {crate} build --debug         also write {out}/project.json\n\
-         #   {crate} build --strict        refuse TurboWarp-only blocks\n\
          #   {crate} clean                 remove the output directory\n\
          #   {crate} new <dir>             scaffold: --here, --force, --with-module\n\
          #   {crate} init <dir>            scaffold into an existing directory: --force\n\
@@ -465,11 +463,9 @@ pub fn asm_cli() -> String {
          #     --force               overwrite an existing {manifest}\n\
          #   {crate} check           parse and validate the project; writes nothing\n\
          #     -m, --manifest <path> defaults to ./{manifest}\n\
-         #     --strict              reject blocks vanilla Scratch cannot run\n\
          #   {crate} build           compile the project into {out}/<name>.sb3\n\
          #     -m, --manifest <path> defaults to ./{manifest}\n\
          #     --debug               also write {out}/project.json\n\
-         #     --strict              reject TurboWarp-only blocks\n\
          #   {crate} clean           remove the build output\n\
          #     -m, --manifest <path> defaults to ./{manifest}\n\
          #   {crate} catalog         print the block catalog\n\

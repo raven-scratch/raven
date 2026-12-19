@@ -30,11 +30,11 @@ around, in costume pixels. raven-asm works it out for you.
 
 * **SVG** — from the root element's `width` and `height`, or its `viewBox` if
   those are percentages or missing.
-* **PNG, GIF, BMP, JPEG** — from the image header, and the bytes are checked
-  against the extension, so a `.png` that is not a PNG is a build error rather
-  than a project that fails to open.
-* Every costume is packed with `bitmapResolution: 1`, SVG included, so one image
-  pixel is one stage unit and a project round-trips through the editor unchanged.
+* **PNG, GIF, BMP, JPEG** — from the image header; the file signature is checked
+  against the extension, so a `.png` that is not a PNG is a build error.
+* By default every costume is packed with `bitmapResolution: 1`, SVG included, so
+  one image pixel is one stage unit. An explicit `bitmapResolution N` clause
+  preserves a project whose costume is stored at a different resolution.
 
 The centre defaults to the middle of the image. Override it when the sprite
 should pivot somewhere else:
@@ -43,9 +43,9 @@ should pivot somewhere else:
 costume "sword" = "assets/sword.svg" center 8 48;   // pivot at the hilt
 ```
 
-If raven-asm cannot determine the size — a hand-written SVG with no size
-attributes, for instance — that is an **error**, not a guess, because the
-rotation centre is what every `motion` block turns around:
+If raven-asm cannot determine the size — for example, an SVG with no size
+attributes — it reports an error, because the rotation centre determines the
+pivot for motion blocks:
 
 ```
 error: cannot work out the size of `assets/weird.svg`, so its rotation centre is unknown
@@ -58,7 +58,8 @@ error: cannot work out the size of `assets/weird.svg`, so its rotation centre is
 WAV files have their sample rate and frame count read from the file header and
 written into the project, which is what the Scratch audio engine reports back
 after loading anyway. MP3 files carry no such metadata, so those fields are
-omitted.
+omitted. `format`, `rate` and `sampleCount` clauses override the derived values
+so a vanilla project's original audio records survive a round trip.
 
 ## How assets get into the `.sb3`
 
@@ -73,9 +74,8 @@ dist/hello.sb3
 ```
 
 raven-asm hashes each file, writes the hash into `project.json` as the costume's or
-sound's `assetId`, and stores the bytes under `<md5>.<format>`. Nothing is
-re-encoded and nothing is uploaded: the files you point at are the files that go
-in.
+sound's `assetId`, and stores the bytes under `<md5>.<format>`. Files are packed
+as given; no network access is involved.
 
 Declaring the same file twice — two sprites sharing one costume, say — stores it
 once and lets both targets reference it.
@@ -88,11 +88,10 @@ once and lets both targets reference it.
 * `logo.svg` — the raven-asm logo: a rounded square of diagonal bands with the
   `Ra` wordmark, which is the sprite's costume.
 
-The costume *is* `docs/public/logo.svg`, embedded verbatim — `raven-asm new`
-writes the very file the documentation ships, with one attribute changed: the
-canvas size. A sprite's on-stage size comes from its costume's intrinsic width
-and height, and the documentation canvas is 512 units, wider than the stage, so
-the costume is written at 128.
+The costume is based on `docs/public/logo.svg`; `raven-asm new` writes it with
+the canvas size changed. A sprite's on-stage size comes from its costume's
+intrinsic width and height, and the documentation canvas is 512 units, wider
+than the stage, so the costume is written at 128.
 
 The wordmark is vector outlines rather than a `<text>` element. Scratch's SVG
 loader deletes the `x` and `y` attributes of every text element and re-anchors it

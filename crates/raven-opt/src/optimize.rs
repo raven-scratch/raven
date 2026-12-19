@@ -18,85 +18,58 @@
 //!
 //! # What it does, and why only that
 //!
-//! Every rewrite here is one this module can *prove* preserves the program, and
-//! the proof is the same shape for both: **an identity in Scratch's own
-//! semantics, applied to operands the compiler already knows.** `operator_add(2,
-//! 3)` is `5` because the VM's `add` is JavaScript's `+` on `Number()` and both
-//! operands are literals; `if <false> { … }` runs nothing because an empty
-//! substack is what the block does. Neither depends on what the program means,
-//! only on what the block does -- which is the property that makes a rewrite
-//! safe to make without reading the program.
+//! Every rewrite here is one this module can check against Scratch's own
+//! semantics. Some are local identities (`operator_add(2, 3)` is `5` because the
+//! VM's `add` is JavaScript's `+` on `Number()`); others carry a small proof
+//! obligation, such as `warp` agreement when a procedure body is copied into a
+//! caller. The pass refuses a rewrite when that obligation is not met.
+//!
+//! The rewrites are:
+//!
+//! * **Constant folding.** Reporters and booleans whose arguments are literals
+//!   become the value the VM would produce, using the VM's arithmetic and
+//!   casting rules.
+//! * **Branch simplification.** `if` and `if_else` with a literal condition are
+//!   replaced by the branch that runs. A branch ending in a cap is kept inside
+//!   the `if` so the statements after it are not moved past the cap.
+//! * **Boolean simplification.** In a boolean input slot only, double negation
+//!   collapses, `and`/`or` lose a literal identity, and an absorbing literal
+//!   removes an effect-free other operand. As a value, a folded boolean is still
+//!   represented by `operator_equals`, since Scratch has no boolean literal.
+//! * **Local procedure inlining.** A local `proc` call is replaced by its body
+//!   when the body can be copied without changing stops, parameter evaluation,
+//!   or `warp` scheduling, and when the whole target gets strictly smaller after
+//!   the procedure is pruned. A procedure that contains a top-level cap, or a
+//!   `stop this script` anywhere, is never inlined; parameters read at runtime
+//!   need pure, repeatable arguments, and the call site and declaration must
+//!   agree on `warp`. Recursive procedures are skipped.
+//! * **Dead procedure removal.** A unique local procedure no reachable script or
+//!   procedure calls is removed. Module files are only simplified item by item:
+//!   their procedures may be called from another file, so pruning or inlining
+//!   inside the module alone is not sound.
 //!
 //! A rewrite that is merely *usually* right is not here. In particular:
 //!
 //! * **A variable is not a value.** `x` may be assigned between two uses, so a
 //!   pass that propagated it would change the program. Nothing here propagates
-//!   a variable, and the pass has no substitution of names at all.
+//!   a variable.
 //! * **A sampled reporter is not pure.** `sensing_timer()`, `looks_size()` and
 //!   the whole sensing category answer differently at different moments, so
 //!   neither folding nor duplicating them is sound. [`is_pure`] is the table.
-//! * **Blocks are not removed for being unreachable-looking.** `if <false>` is
-//!   folded, because `<false>` is a literal the compiler put there; a condition
-//!   that merely looks constant is not.
-//! * **A boolean is not a literal.** Scratch has no boolean literal block, so a
-//!   folded boolean is spelled as `operator_equals` between two literals. The
-//!   consequence is that folding a condition does *not* always save a block, and
-//!   [`Const::to_expr`] says why that is the right trade anyway.
-//!
-//! # What was tried and is not here: inlining, and reporter substitution
-//!
-//! Two rewrites a layer like this would obviously make are **not** in this file,
-//! and both were measured rather than assumed.
-//!
-//! ## Procedure inlining
-//!
-//! The obvious candidate, because a Scratch custom-block call is expensive. A
-//! version was written and measured and it is not here:
-//!
-//! * **It does not pay on this repository's own projects.** With the full guard
-//!   set -- one-statement body, each parameter read at most once, pure arguments,
-//!   `warp` compatible, and a strict check that the body is cheaper than the
-//!   call plus its arguments -- it inlined **zero** calls across `desktop`,
-//!   `chess`, `sudoku`, `penfont` and `case`. Without that last check it inlined
-//!   four calls in `desktop` and *added* 69 blocks, which is a pessimisation
-//!   wearing an optimiser's name.
-//! * **The dynamic cost is not where the static cost is.** `cpu_translate` has 37
-//!   static call sites and 16.5 million dynamic calls; inlining it would
-//!   duplicate a large body into 37 places and change nothing about the inner
-//!   loop that pays. The wins found by `tools/profile-blocks.mjs` in this
-//!   repository came from *removing the calls*, which was a source-level
-//!   restructuring and not a rewrite a compiler can make.
-//! * **A `warp` procedure cannot be inlined into a yielding caller.** `warp`
-//!   says the runtime will not interrupt the thread; a copy of the body runs
-//!   under the caller's schedule and can be interrupted. That is observable, so
-//!   the guard is necessary -- and it rules out most of this repository's
-//!   procedures, which are `warp` throughout.
-//!
-//! ## Reporter substitution
-//!
-//! Substituting a reporter into the place that reads it is the other obvious
-//! one, and this is why it is impossible here rather than merely unprofitable.
-//!
-//! **A raven local is a cell of a shared list, not a value.** `crates/raven`
-//! lowers every `let`, `for` counter and procedure return into one project-wide
-//! list, `_vms`, addressed by a compile-time constant index, and a read of a
-//! local is a `data_itemoflist` of that cell. In the `Machine` sprite of the
-//! desktop example there are **1,144 cell reads against 976 cell writes** -- so
-//! the cells are mutated, and a pass that replaced a read with the value some
-//! earlier write computed would be propagating a value across a later write.
-//! That is exactly the variable propagation this module refuses on principle; a
-//! cell is no more a value than a variable is.
-//!
-//! The one case that looks safe is a cell written and read once with nothing in
-//! between, and recognising it needs dataflow over the whole arena -- every
-//! `control_repeat`, every `procedures_call` and every `control_stop` is a place
-//! the analysis has to be right about. That is a much larger and much riskier
-//! pass than everything else in this file, for a saving that has not been shown
-//! to exist. It is not here.
+//! * **A condition that merely looks constant is not folded.** `if <false>` is
+//!   rewritten because `<false>` is a literal or a fold this pass made; a
+//!   condition that reads a variable is left alone.
+//! * **Reporter substitution stays local.** Inlining substitutes an argument for
+//!   a parameter of a procedure being copied, after checking the argument is
+//!   pure and repeatable. It does not propagate list cells, variables, or
+//!   sampled reporters across statements.
+//! * **Floating-point arithmetic is not rearranged.** Folding only happens when
+//!   every operand is a literal; `(x + 1) + 2` is not rewritten to `x + 3`.
 
 use raven_asm::ast::*;
 use raven_scratch::catalog;
 use raven_scratch::diag::Pos;
+use std::collections::{HashMap, HashSet};
 
 // ---------------------------------------------------------------------------
 // Purity
@@ -418,13 +391,18 @@ fn literal_condition(expr: &Expr) -> Option<bool> {
 pub struct Folded {
     /// Reporter blocks replaced by a literal.
     pub folded: usize,
-    /// An `if` with a literal condition replaced by one branch or by nothing.
+    /// An `if` with a literal condition replaced by one branch, or a boolean
+    /// coercion rewritten in a boolean slot.
     pub simplified: usize,
+    /// Local procedure calls whose bodies were copied into the caller.
+    pub inlined: usize,
+    /// Unreferenced local procedure definitions removed.
+    pub removed: usize,
 }
 
 impl Folded {
     pub fn total(&self) -> usize {
-        self.folded + self.simplified
+        self.folded + self.simplified + self.inlined + self.removed
     }
 }
 
@@ -434,8 +412,8 @@ impl std::fmt::Display for Folded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} constant fold(s), {} branch simplification(s)",
-            self.folded, self.simplified
+            "{} constant fold(s), {} branch/boolean simplification(s), {} inlined call(s), {} removed procedure(s)",
+            self.folded, self.simplified, self.inlined, self.removed
         )
     }
 }
@@ -451,7 +429,16 @@ impl std::fmt::Display for Folded {
 pub fn optimize_file(unit: &mut File) -> Folded {
     match &mut unit.target {
         Some(target) => optimize_target(&mut target.items),
-        None => optimize_target(&mut unit.items),
+        // A module file is shared by every target that uses it: a procedure
+        // there may still have callers in another file, so pruning or inlining
+        // inside the module alone would be unsound.
+        None => {
+            let mut folded = Folded::default();
+            for item in unit.items.iter_mut() {
+                optimize_item(item, &mut folded);
+            }
+            folded
+        }
     }
 }
 
@@ -466,12 +453,433 @@ pub fn optimize_file(unit: &mut File) -> Folded {
 /// replacing it with its body would turn one script into a different one. The
 /// splice only ever happens inside a body, where it is a rewrite of the same
 /// statement chain.
-pub fn optimize_target(items: &mut [Item]) -> Folded {
+pub fn optimize_target(items: &mut Vec<Item>) -> Folded {
     let mut folded = Folded::default();
-    for item in items.iter_mut() {
-        optimize_item(item, &mut folded);
+    loop {
+        for item in items.iter_mut() {
+            optimize_item(item, &mut folded);
+        }
+        let removed = prune_dead_procs(items);
+        if removed > 0 {
+            folded.removed += removed;
+            continue;
+        }
+        let Some((trial, inlined, removed)) = inline_one_proc(items) else {
+            break;
+        };
+        *items = trial;
+        folded.inlined += inlined;
+        folded.removed += removed;
     }
     folded
+}
+
+/// A local procedure whose body is small enough to copy into a caller.
+#[derive(Clone)]
+struct PreparedProc {
+    params: Vec<String>,
+    uses: Vec<usize>,
+    body: Vec<Stmt>,
+    warp: bool,
+}
+
+/// Every locally declared procedure whose name is unique in this target.
+///
+/// A module copy can repeat a procedure name across files; such a name cannot
+/// be resolved locally by this pass, so it is left alone.
+fn unique_local_procs(items: &[Item]) -> Vec<(usize, ProcDecl)> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for item in items {
+        if let Item::Proc(decl) = item {
+            *counts.entry(decl.name.as_str()).or_default() += 1;
+        }
+    }
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| match item {
+            Item::Proc(decl) if counts.get(decl.name.as_str()) == Some(&1) => {
+                Some((index, decl.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn scan_calls_expr(expr: &Expr, out: &mut HashSet<String>) {
+    if let Expr::Call(call) = expr {
+        out.insert(call.opcode.clone());
+        for arg in &call.args {
+            scan_calls_expr(arg, out);
+        }
+    }
+}
+
+fn scan_calls_stmt(stmt: &Stmt, out: &mut HashSet<String>) {
+    // A custom-block call is a statement whose opcode is the procedure name.
+    out.insert(stmt.opcode.clone());
+    for arg in &stmt.args {
+        scan_calls_expr(arg, out);
+    }
+    if let Some(body) = &stmt.body {
+        for inner in body {
+            scan_calls_stmt(inner, out);
+        }
+    }
+    if let Some(body) = &stmt.else_body {
+        for inner in body {
+            scan_calls_stmt(inner, out);
+        }
+    }
+}
+
+/// Procedure names reachable from scripts, following calls between local
+/// procedures. A recursive procedure with no caller outside its cycle is not
+/// reachable, and is dead.
+fn reachable_proc_names(items: &[Item]) -> HashSet<String> {
+    let procs: HashMap<String, ProcDecl> = unique_local_procs(items)
+        .into_iter()
+        .map(|(_, decl)| (decl.name.clone(), decl))
+        .collect();
+    let mut pending = Vec::new();
+    for item in items {
+        if let Item::Stmt(stmt) = item {
+            let mut calls = HashSet::new();
+            scan_calls_stmt(stmt, &mut calls);
+            pending.extend(calls);
+        }
+    }
+    let mut reachable = HashSet::new();
+    while let Some(name) = pending.pop() {
+        if !reachable.insert(name.clone()) {
+            continue;
+        }
+        let Some(decl) = procs.get(&name) else {
+            continue;
+        };
+        let mut calls = HashSet::new();
+        for stmt in &decl.body {
+            scan_calls_stmt(stmt, &mut calls);
+        }
+        pending.extend(calls);
+    }
+    reachable
+}
+
+/// Drop local procedure definitions that no script can reach.
+fn prune_dead_procs(items: &mut Vec<Item>) -> usize {
+    let reachable = reachable_proc_names(items);
+    let procs = unique_local_procs(items);
+    let dead: HashSet<usize> = procs
+        .into_iter()
+        .filter(|(_, decl)| !reachable.contains(&decl.name))
+        .map(|(index, _)| index)
+        .collect();
+    if dead.is_empty() {
+        return 0;
+    }
+    let old = std::mem::take(items);
+    *items = old
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, item)| (!dead.contains(&index)).then_some(item))
+        .collect();
+    dead.len()
+}
+
+/// Local procedures that call themselves, directly or through another local
+/// procedure.
+fn recursive_proc_names(procs: &[(usize, ProcDecl)]) -> HashSet<String> {
+    let bodies: HashMap<&str, &ProcDecl> = procs
+        .iter()
+        .map(|(_, decl)| (decl.name.as_str(), decl))
+        .collect();
+    let mut recursive = HashSet::new();
+    for (_, decl) in procs {
+        let mut pending = HashSet::new();
+        for stmt in &decl.body {
+            scan_calls_stmt(stmt, &mut pending);
+        }
+        let mut seen = HashSet::new();
+        while let Some(name) = pending.iter().next().cloned() {
+            pending.remove(&name);
+            if name == decl.name {
+                recursive.insert(decl.name.clone());
+                break;
+            }
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            if let Some(callee) = bodies.get(name.as_str()) {
+                for stmt in &callee.body {
+                    scan_calls_stmt(stmt, &mut pending);
+                }
+            }
+        }
+    }
+    recursive
+}
+
+fn prepare_proc(decl: &ProcDecl) -> Option<PreparedProc> {
+    // A call block has a bottom notch; a cap copied into its place would leave
+    // whatever followed the call as unreachable blocks the emitter rejects.
+    if decl.body.iter().any(stmt_is_cap) {
+        return None;
+    }
+    // `stop this script` inside a called procedure returns to the caller; in
+    // the caller's body it would end the whole script.
+    if decl.body.iter().any(contains_stop_this_script_stmt) {
+        return None;
+    }
+    let params: Vec<String> = decl.params.iter().map(|param| param.name.clone()).collect();
+    let mut unique = HashSet::new();
+    if params.iter().any(|name| !unique.insert(name)) {
+        return None;
+    }
+    let mut uses = vec![0usize; params.len()];
+    for stmt in &decl.body {
+        count_param_uses_stmt(stmt, &params, &mut uses);
+    }
+    Some(PreparedProc {
+        params,
+        uses,
+        body: decl.body.clone(),
+        warp: decl.warp,
+    })
+}
+
+fn contains_stop_this_script_stmt(stmt: &Stmt) -> bool {
+    if stmt.opcode == "control_stop"
+        && matches!(stmt.args.first(), Some(Expr::Str(value, _)) if value == "this script")
+    {
+        return true;
+    }
+    stmt.body
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .any(contains_stop_this_script_stmt)
+        || stmt
+            .else_body
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .any(contains_stop_this_script_stmt)
+}
+
+fn count_param_uses_stmt(stmt: &Stmt, params: &[String], uses: &mut [usize]) {
+    for arg in &stmt.args {
+        count_param_uses_expr(arg, params, uses);
+    }
+    if let Some(body) = &stmt.body {
+        for inner in body {
+            count_param_uses_stmt(inner, params, uses);
+        }
+    }
+    if let Some(body) = &stmt.else_body {
+        for inner in body {
+            count_param_uses_stmt(inner, params, uses);
+        }
+    }
+}
+
+fn count_param_uses_expr(expr: &Expr, params: &[String], uses: &mut [usize]) {
+    let Expr::Call(call) = expr else {
+        return;
+    };
+    if is_argument_reporter(&call.opcode) && call.args.len() == 1 {
+        if let Expr::Str(name, _) = &call.args[0] {
+            if let Some(index) = params.iter().position(|param| param == name) {
+                uses[index] += 1;
+            }
+        }
+    }
+    for arg in &call.args {
+        count_param_uses_expr(arg, params, uses);
+    }
+}
+
+fn is_argument_reporter(opcode: &str) -> bool {
+    matches!(
+        opcode,
+        "argument_reporter_string_number" | "argument_reporter_boolean"
+    )
+}
+
+/// Whether a call carries values this pass can move into the body.
+fn call_is_inlineable(proc: &PreparedProc, caller_warp: bool, args: &[Expr]) -> bool {
+    if proc.warp != caller_warp || args.len() != proc.params.len() {
+        return false;
+    }
+    if !args.iter().all(is_effect_free_expr) {
+        return false;
+    }
+    args.iter().enumerate().all(|(index, arg)| {
+        let uses = proc.uses[index];
+        // A sampled or state-reading argument can change between the call
+        // and the place the parameter is read. Even a single read moves that
+        // evaluation, so only a repeating expression may be used at all.
+        uses == 0 || is_repeatable_expr(arg)
+    })
+}
+
+/// Replace reads of the candidate's parameters with the call's arguments.
+fn substitute_expr(expr: &mut Expr, params: &[String], args: &[Expr]) {
+    let Expr::Call(call) = expr else {
+        return;
+    };
+    if is_argument_reporter(&call.opcode) && call.args.len() == 1 {
+        if let Expr::Str(name, _) = &call.args[0] {
+            if let Some(index) = params.iter().position(|param| param == name) {
+                *expr = args[index].clone();
+                return;
+            }
+        }
+    }
+    for arg in &mut call.args {
+        substitute_expr(arg, params, args);
+    }
+}
+
+fn substitute_stmt(stmt: &mut Stmt, params: &[String], args: &[Expr]) {
+    for arg in &mut stmt.args {
+        substitute_expr(arg, params, args);
+    }
+    if let Some(body) = &mut stmt.body {
+        for inner in body {
+            substitute_stmt(inner, params, args);
+        }
+    }
+    if let Some(body) = &mut stmt.else_body {
+        for inner in body {
+            substitute_stmt(inner, params, args);
+        }
+    }
+}
+
+fn inline_block(
+    stmts: &mut Vec<Stmt>,
+    name: &str,
+    proc: &PreparedProc,
+    caller_warp: bool,
+    inlined: &mut usize,
+) {
+    let old = std::mem::take(stmts);
+    let mut out = Vec::with_capacity(old.len());
+    for mut stmt in old {
+        let is_call = stmt.opcode == name
+            && stmt.body.is_none()
+            && stmt.else_body.is_none()
+            && call_is_inlineable(proc, caller_warp, &stmt.args);
+        if is_call {
+            let mut body = proc.body.clone();
+            for inner in &mut body {
+                substitute_stmt(inner, &proc.params, &stmt.args);
+            }
+            *inlined += 1;
+            out.extend(body);
+        } else {
+            if let Some(body) = &mut stmt.body {
+                inline_block(body, name, proc, caller_warp, inlined);
+            }
+            if let Some(body) = &mut stmt.else_body {
+                inline_block(body, name, proc, caller_warp, inlined);
+            }
+            out.push(stmt);
+        }
+    }
+    *stmts = out;
+}
+
+fn expr_size(expr: &Expr) -> usize {
+    match expr {
+        Expr::Call(call) => 1 + call.args.iter().map(expr_size).sum::<usize>(),
+        _ => 0,
+    }
+}
+
+fn stmt_size(stmt: &Stmt) -> usize {
+    let args: usize = stmt.args.iter().map(expr_size).sum();
+    let body: usize = stmt
+        .body
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .map(stmt_size)
+        .sum();
+    let other: usize = stmt
+        .else_body
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .map(stmt_size)
+        .sum();
+    1 + args + body + other
+}
+
+fn items_size(items: &[Item]) -> usize {
+    items
+        .iter()
+        .map(|item| match item {
+            Item::Proc(decl) => 1 + decl.body.iter().map(stmt_size).sum::<usize>(),
+            Item::Stmt(stmt) => stmt_size(stmt),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Copy calls of one non-recursive local proc into their callers when the
+/// result has fewer blocks, then remove procedures that fell out of use.
+fn try_inline_proc(
+    items: &[Item],
+    name: &str,
+    proc: &PreparedProc,
+) -> Option<(Vec<Item>, usize, usize)> {
+    let mut trial = items.to_vec();
+    let mut inlined = 0;
+    for item in &mut trial {
+        match item {
+            Item::Proc(decl) => {
+                let warp = decl.warp;
+                inline_block(&mut decl.body, name, proc, warp, &mut inlined);
+            }
+            Item::Stmt(stmt) => {
+                if let Some(body) = &mut stmt.body {
+                    inline_block(body, name, proc, false, &mut inlined);
+                }
+                if let Some(body) = &mut stmt.else_body {
+                    inline_block(body, name, proc, false, &mut inlined);
+                }
+            }
+            _ => {}
+        }
+    }
+    if inlined == 0 {
+        return None;
+    }
+    let removed = prune_dead_procs(&mut trial);
+    if items_size(&trial) < items_size(items) {
+        Some((trial, inlined, removed))
+    } else {
+        None
+    }
+}
+
+fn inline_one_proc(items: &[Item]) -> Option<(Vec<Item>, usize, usize)> {
+    let procs = unique_local_procs(items);
+    let recursive = recursive_proc_names(&procs);
+    for (_, decl) in &procs {
+        if recursive.contains(&decl.name) {
+            continue;
+        }
+        let Some(prepared) = prepare_proc(decl) else {
+            continue;
+        };
+        if let Some(result) = try_inline_proc(items, &decl.name, &prepared) {
+            return Some(result);
+        }
+    }
+    None
 }
 
 /// [`optimize_target`] over a list of items each carrying its own source file.
@@ -630,8 +1038,15 @@ fn optimize_stmt(stmt: &mut Stmt, folded: &mut Folded) {
         optimize_block(else_body, folded);
     }
 
-    for arg in stmt.args.iter_mut() {
+    let spec = catalog::block(&stmt.opcode);
+    for (index, arg) in stmt.args.iter_mut().enumerate() {
         optimize_expr(arg, folded);
+        if spec
+            .and_then(|spec| spec.args.get(index))
+            .is_some_and(|arg| arg.shape == catalog::Shape::Bool)
+        {
+            simplify_boolean(arg, folded);
+        }
     }
 }
 
@@ -640,8 +1055,15 @@ fn optimize_expr(expr: &mut Expr, folded: &mut Folded) {
     let Expr::Call(call) = expr else {
         return;
     };
-    for arg in call.args.iter_mut() {
+    let spec = catalog::block(&call.opcode);
+    for (index, arg) in call.args.iter_mut().enumerate() {
         optimize_expr(arg, folded);
+        if spec
+            .and_then(|spec| spec.args.get(index))
+            .is_some_and(|arg| arg.shape == catalog::Shape::Bool)
+        {
+            simplify_boolean(arg, folded);
+        }
     }
 
     // Every argument that is a literal is a chance to fold, and every argument
@@ -654,6 +1076,109 @@ fn optimize_expr(expr: &mut Expr, folded: &mut Folded) {
     if let Some(replacement) = fold_call(&call.opcode, &consts) {
         *expr = replacement.to_expr(call.pos);
         folded.folded += 1;
+    }
+}
+
+/// Simplify a boolean-coercion expression in a slot Scratch evaluates as a
+/// boolean.
+///
+/// These rewrites are only sound here, never in a value slot: `not(not(5))` is
+/// a boolean (`true`), while `5` is a number. In a hexagonal input the VM casts
+/// the input to a boolean anyway, so dropping the double cast -- and the
+/// absorbing `and`/`or` operands -- cannot change which branch runs.
+fn simplify_boolean(expr: &mut Expr, folded: &mut Folded) {
+    let Expr::Call(call) = expr else {
+        return;
+    };
+    match call.opcode.as_str() {
+        "operator_not" => {
+            if let Some(arg) = call.args.get_mut(0) {
+                simplify_boolean(arg, folded);
+            }
+        }
+        "operator_and" | "operator_or" => {
+            for arg in call.args.iter_mut().take(2) {
+                simplify_boolean(arg, folded);
+            }
+        }
+        _ => return,
+    }
+
+    let pos = call.pos;
+    let opcode = call.opcode.as_str();
+    let (Some(left), Some(right)) = (call.args.first(), call.args.get(1)) else {
+        if opcode != "operator_not" {
+            return;
+        }
+        let Some(arg) = call.args.first() else {
+            return;
+        };
+        let replacement = if let Some(value) = literal_condition(arg) {
+            Some(Const::Bool(!value).to_expr(pos))
+        } else if let Expr::Call(inner) = arg {
+            (inner.opcode == "operator_not" && inner.args.len() == 1)
+                .then(|| boolean_operand(inner.args[0].clone(), pos))
+        } else {
+            None
+        };
+        if let Some(replacement) = replacement {
+            *expr = replacement;
+            folded.simplified += 1;
+        }
+        return;
+    };
+
+    let left_const = literal_condition(left);
+    let right_const = literal_condition(right);
+    let replacement = match (opcode, left_const, right_const) {
+        ("operator_and", Some(true), _) => Some(boolean_operand(right.clone(), pos)),
+        ("operator_and", _, Some(true)) => Some(boolean_operand(left.clone(), pos)),
+        ("operator_and", Some(false), _) if is_effect_free_expr(right) => {
+            Some(Const::Bool(false).to_expr(pos))
+        }
+        ("operator_and", _, Some(false)) if is_effect_free_expr(left) => {
+            Some(Const::Bool(false).to_expr(pos))
+        }
+        ("operator_or", Some(false), _) => Some(boolean_operand(right.clone(), pos)),
+        ("operator_or", _, Some(false)) => Some(boolean_operand(left.clone(), pos)),
+        ("operator_or", Some(true), _) if is_effect_free_expr(right) => {
+            Some(Const::Bool(true).to_expr(pos))
+        }
+        ("operator_or", _, Some(true)) if is_effect_free_expr(left) => {
+            Some(Const::Bool(true).to_expr(pos))
+        }
+        _ => None,
+    };
+    if let Some(replacement) = replacement {
+        *expr = replacement;
+        folded.simplified += 1;
+    }
+}
+
+/// A boolean value moved into a hexagonal input must still be a block.
+fn boolean_operand(expr: Expr, pos: Pos) -> Expr {
+    match expr {
+        Expr::Bool(value, _) => Const::Bool(value).to_expr(pos),
+        other => other,
+    }
+}
+
+/// A reporter tree vanilla Scratch can evaluate without changing any state.
+fn is_effect_free_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call(call) => {
+            catalog::block(&call.opcode).is_some_and(|spec| spec.kind.is_value())
+                && call.args.iter().all(is_effect_free_expr)
+        }
+        _ => true,
+    }
+}
+
+/// A reporter tree whose value cannot change between two evaluations.
+fn is_repeatable_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call(call) => is_pure(&call.opcode) && call.args.iter().all(is_repeatable_expr),
+        _ => true,
     }
 }
 
@@ -957,6 +1482,211 @@ mod tests {
         // literal and then the outer, and this test pins that.
         let inner = call("operator_not", vec![num(5.0)]);
         assert_eq!(fold_bool("operator_not", vec![inner]), "true");
+    }
+
+    fn argument(name: &str) -> Expr {
+        call("argument_reporter_string_number", vec![text(name)])
+    }
+
+    fn proc_item(name: &str, params: Vec<(&str, ParamKind)>, warp: bool, body: Vec<Stmt>) -> Item {
+        Item::Proc(ProcDecl {
+            name: name.to_string(),
+            params: params
+                .into_iter()
+                .map(|(name, kind)| Param {
+                    name: name.to_string(),
+                    kind,
+                })
+                .collect(),
+            proccode: None,
+            warp,
+            body,
+            pos: Pos::new(1, 1),
+        })
+    }
+
+    fn script_item(body: Vec<Stmt>) -> Item {
+        Item::Stmt(Stmt {
+            opcode: "event_whenflagclicked".to_string(),
+            args: Vec::new(),
+            body: Some(body),
+            else_body: None,
+            pos: Pos::new(1, 1),
+            len: 0,
+        })
+    }
+
+    fn folded_bool_condition(condition: Expr) -> String {
+        let mut items = vec![script_item(vec![Stmt {
+            opcode: "control_if".to_string(),
+            args: vec![condition],
+            body: Some(Vec::new()),
+            else_body: None,
+            pos: Pos::new(1, 1),
+            len: 0,
+        }])];
+        optimize_target(&mut items);
+        let Item::Stmt(script) = items.remove(0) else {
+            panic!("expected a script")
+        };
+        let condition = script.body.unwrap().remove(0).args.remove(0);
+        spelled(&condition)
+    }
+
+    #[test]
+    fn boolean_coercions_simplify_in_boolean_slots_only() {
+        // In a condition Scratch casts the input to a boolean anyway, so a
+        // double `not` is just that coercion and the redundant block is gone.
+        let flag = call("data_variable", vec![text("flag")]);
+        let condition = call(
+            "operator_and",
+            vec![
+                call("operator_equals", vec![num(1.0), num(1.0)]),
+                call(
+                    "operator_not",
+                    vec![call("operator_not", vec![flag.clone()])],
+                ),
+            ],
+        );
+        assert_eq!(folded_bool_condition(condition), "data_variable(\"flag\")");
+        // The same tree in a value slot is *not* the operand: `not(not(5))`
+        // is a boolean, `5` is a number.
+        let value = call(
+            "operator_not",
+            vec![call(
+                "operator_not",
+                vec![call("data_variable", vec![text("flag")])],
+            )],
+        );
+        assert_eq!(
+            spelled(&folded_expr(value)),
+            "operator_not(operator_not(data_variable(\"flag\")))"
+        );
+    }
+
+    #[test]
+    fn a_called_proc_is_kept_and_an_unreachable_one_is_removed() {
+        let mut items = vec![
+            script_item(vec![stmt("kept", vec![])]),
+            // `warp` differs from the script's caller context, so it is kept
+            // rather than inlined; the point here is that reachability keeps it.
+            proc_item(
+                "kept",
+                Vec::new(),
+                true,
+                vec![stmt("looks_say", vec![text("hi")])],
+            ),
+            proc_item(
+                "dead",
+                Vec::new(),
+                false,
+                vec![stmt("looks_say", vec![text("dead")])],
+            ),
+            // A self-recursive cycle with no entry from any script is dead too.
+            proc_item("cycle", Vec::new(), false, vec![stmt("cycle", vec![])]),
+        ];
+        let folded = optimize_target(&mut items);
+        assert_eq!(folded.removed, 2);
+        assert!(items
+            .iter()
+            .any(|item| matches!(item, Item::Proc(decl) if decl.name == "kept")));
+        assert!(!items.iter().any(
+            |item| matches!(item, Item::Proc(decl) if decl.name == "dead" || decl.name == "cycle")
+        ));
+        assert!(items.iter().any(|item| matches!(item, Item::Stmt(script) if script.body.as_ref().is_some_and(|body| body.iter().any(|stmt| stmt.opcode == "kept")))));
+    }
+
+    #[test]
+    fn a_cheaper_call_is_inlined_with_its_arguments_substituted() {
+        let mut items = vec![
+            script_item(vec![stmt("double", vec![num(3.0)])]),
+            proc_item(
+                "double",
+                vec![("n", ParamKind::Number)],
+                false,
+                vec![stmt(
+                    "data_setvariableto",
+                    vec![
+                        text("x"),
+                        call("operator_add", vec![argument("n"), argument("n")]),
+                    ],
+                )],
+            ),
+        ];
+        let folded = optimize_target(&mut items);
+        assert_eq!(folded.inlined, 1);
+        assert_eq!(folded.removed, 1);
+        assert!(folded.folded >= 1, "3 + 3 should fold after substitution");
+        assert_eq!(items.len(), 1);
+        let Item::Stmt(script) = &items[0] else {
+            panic!("expected only the script")
+        };
+        let call_stmt = &script.body.as_ref().unwrap()[0];
+        assert_eq!(call_stmt.opcode, "data_setvariableto");
+        assert_eq!(spelled(&call_stmt.args[1]), "6");
+        // Running the pass again must not find the same call or fold.
+        let again = optimize_target(&mut items);
+        assert_eq!(again.total(), 0, "second pass should be a no-op");
+    }
+
+    #[test]
+    fn inlining_refuses_a_moving_argument_or_mismatched_warp() {
+        // A data-variable read is not repeatable and must not be moved into a
+        // body that could run later.
+        let mut items = vec![
+            script_item(vec![stmt(
+                "show",
+                vec![call("data_variable", vec![text("v")])],
+            )]),
+            proc_item(
+                "show",
+                vec![("n", ParamKind::Number)],
+                false,
+                vec![stmt("looks_say", vec![argument("n")])],
+            ),
+        ];
+        let folded = optimize_target(&mut items);
+        assert_eq!(folded.inlined, 0);
+        assert!(items
+            .iter()
+            .any(|item| matches!(item, Item::Proc(decl) if decl.name == "show")));
+
+        // A warp proc cannot become part of a yielding caller's body.
+        let mut items = vec![
+            script_item(vec![stmt("shout", vec![])]),
+            proc_item(
+                "shout",
+                Vec::new(),
+                true,
+                vec![stmt("looks_say", vec![text("hi")])],
+            ),
+        ];
+        let folded = optimize_target(&mut items);
+        assert_eq!(folded.inlined, 0);
+        assert!(items
+            .iter()
+            .any(|item| matches!(item, Item::Proc(decl) if decl.name == "shout")));
+    }
+
+    #[test]
+    fn inlining_refuses_a_copied_stop_this_script() {
+        let mut items = vec![
+            script_item(vec![
+                stmt("halt", vec![]),
+                stmt("looks_say", vec![text("after")]),
+            ]),
+            proc_item(
+                "halt",
+                Vec::new(),
+                false,
+                vec![stmt("control_stop", vec![text("this script")])],
+            ),
+        ];
+        let folded = optimize_target(&mut items);
+        assert_eq!(folded.inlined, 0);
+        assert!(items
+            .iter()
+            .any(|item| matches!(item, Item::Proc(decl) if decl.name == "halt")));
     }
 
     #[test]

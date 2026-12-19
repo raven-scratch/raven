@@ -19,14 +19,26 @@ raven fmt --check     # canonical indentation, without writing
 raven clean           # remove dist/
 ```
 
-A raven project declares no Scratch variables: every `var`, `let`, `for` counter
-and returned value is a cell of `_vms`, the project's one arena, addressed by a
-constant index. The five blocks that name a Scratch variable are refused with an
-explanation, and a `@scratch_global` or `@scratch_sprite` decorator is how a
-declaration asks for Scratch's own storage instead. `list<T>` and `map<K, V>` are
-runs of cells reached through raven's checked methods, and a `struct` is a fixed
-frame of cells — a place, not a value. A `bool` can be stored anywhere a value
-can, because reading one back is a single comparison: `<value = "true">`.
+A raven project declares no Scratch variables: every top-level `let`, block
+`let`, `for` counter and returned value is a cell of `_vms`, the project's one
+arena, addressed by a constant index; growable runs live in `_heap`. There is
+no decorator or watch hatch in 1.0. The five blocks that name a Scratch variable
+are refused with an explanation. `let` is the one variable declaration keyword;
+top-level `let` initializers are literals written once by the generated
+green-flag bootstrap, user `on flag_clicked` scripts are rewritten behind an
+internal broadcast so they run after initialization, and `pub` is allowed only
+on top-level items with initializers. `pub let` shares one declaration across
+targets. `const` is compile-time. `list<T>` and `map<K, V>` are runs of cells
+reached through raven's checked methods, and a `struct` is a fixed frame of
+cells — an owned place. Block-local struct bindings move when copied as a
+whole; top-level/shared state and field reads remain usable. `fn` lowers to one
+Scratch custom block plus VMS result cells (or a struct result frame) when it
+returns a value, and is a plain custom block when it does not. `warp` is an
+optional modifier after the parameter list (and return type) and is off by
+default. Standard-library calls are qualified (`motion::move_steps`). Assets
+accept metadata in braces (`center: [x, y]`, `bitmapResolution`, `format`,
+`rate`, `sampleCount`) and bulk declarations
+`costume ["a", "b"] = ["a.svg", "b.svg"];`.
 
 Where the pieces live:
 

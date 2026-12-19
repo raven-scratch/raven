@@ -27,20 +27,20 @@ sprite "Text" {
     /// The last line is ligatures the font draws as one glyph each: `->`, `==>`,
     /// `<=>`, `...` and the status label `[TODO]`. The engine draws the longest
     /// key that starts where it is.
-    var text: str = "\\cThe quick brown fox\n简体中文：规范汉字\n繁體中文：常用國字\n한국어: 가나다라마바사\n記号: ←↑→↓ ∞ ★ ☆ ① 󰒓 󰉋 󰈙 󰊤  \n-> ==> <=> ... [TODO]";
+    let text: str = "\\cThe quick brown fox\n简体中文：规范汉字\n繁體中文：常用國字\n한국어: 가나다라마바사\n記号: ←↑→↓ ∞ ★ ☆ ① 󰒓 󰉋 󰈙 󰊤  \n-> ==> <=> ... [TODO]";
 
     /// The em size in stage units, the ink, and how wide a line may get before
     /// it wraps. The wrap counts a glyph's whole advance, so no character is put
     /// where its ink would leave the box.
-    var size: num = 34;
-    var ink: str = "#1f2430";
-    var limit: num = 448;
+    let size: num = 34;
+    let ink: str = "#1f2430";
+    let limit: num = 448;
 
     /// The stock lines, cycled with Enter. Between them they are every script
     /// the font carries and the icons. The later ones are longer than the stage, so they wrap
     /// and the tail of the page is cut at the box — which is what the engine
     /// does with a line that does not fit, rather than drawing it elsewhere.
-    var samples: list<str> = [
+    let samples: list<str> = [
         "\\cThe quick brown fox\n简体中文：规范汉字\n繁體中文：常用國字\n한국어: 가나다라마바사\n記号: ←↑→↓ ∞ ★ ☆ ①",
         "简体中文：规范汉字，一二三四五六七八九十，天地人和，風雲龍鳳。",
         "繁體中文：常用國字標準字體，壹貳參肆伍陸柒捌玖拾，臺灣香港。",
@@ -55,24 +55,24 @@ sprite "Text" {
     ];
 
     /// The inks, chosen with the number keys.
-    var inks: list<str> = [
+    let inks: list<str> = [
         "#1f2430", "#b02a2a", "#a86500", "#1f7a3d", "#1f5fb0", "#7b3fa0"
     ];
 
-    var pick: num = 0;
+    let pick: num = 0;
 
     /// 0 the page of text, 1 the sheet of every glyph the font has.
-    var mode: num = 0;
+    let mode: num = 0;
 
     /// The sheet's state: which page is up, which glyph a find landed on, and
     /// what was asked for. The engine draws a sheet page from these and keeps
     /// none of them itself.
-    var page: num = 1;
-    var found: num = 0;
-    var query: str = "";
+    let page: num = 1;
+    let found: num = 0;
+    let query: str = "";
 
     /// The ink a found glyph is marked in.
-    var accent: str = "#b02a2a";
+    let accent: str = "#b02a2a";
 
     /// Every key that changes something hands the redraw to a thread of its own
     /// rather than drawing inside the key handler: a key hat that is still
@@ -83,7 +83,7 @@ sprite "Text" {
     // The page
     // ------------------------------------------------------------------
 
-    proc paint() warp {
+    fn paint() warp {
         if mode == 1 {
             if found > 0 {
                 draw_sheet(page, found, f"found {query} at {found}", ink, accent);
@@ -96,11 +96,11 @@ sprite "Text" {
         }
     }
 
-    proc redraw() warp {
+    fn redraw() warp {
         events::broadcast("draw");
     }
 
-    proc ask() {
+    fn ask() {
         sensing::ask_and_wait("Type a line. \\c marks a capital, \\n a break, \\\\ a backslash:");
         text = sensing::answer();
         redraw();
@@ -108,7 +108,7 @@ sprite "Text" {
 
     /// A find: type a character and the sheet turns to the page it is on and
     /// rings it. It is the engine's search, the same one the text goes through.
-    proc seek() {
+    fn seek() {
         sensing::ask_and_wait("Find a character: the sheet turns to its page.");
         query = sensing::answer();
         found = glyph_of(query);
@@ -119,20 +119,20 @@ sprite "Text" {
         redraw();
     }
 
-    proc next_sample() warp {
+    fn next_sample() warp {
         pick = pick % samples.len() + 1;
         text = samples[pick];
         redraw();
     }
 
-    proc tint(n: num) warp {
+    fn tint(n: num) warp {
         ink = inks[n];
         redraw();
     }
 
     /// Left and right: the next or the previous page of the sheet, or a wider or
     /// a narrower measure of the text.
-    proc turn(delta: num) warp {
+    fn turn(delta: num) warp {
         if mode == 1 {
             page = page + delta;
             if page < 1 {
@@ -155,7 +155,7 @@ sprite "Text" {
 
     /// Up and down: ten pages at a time through the sheet, or a larger and a
     /// smaller text.
-    proc scale_by(delta: num) warp {
+    fn scale_by(delta: num) warp {
         if mode == 1 {
             page = page + delta * 10;
             if page < 1 {
@@ -176,7 +176,7 @@ sprite "Text" {
         redraw();
     }
 
-    proc sheet() warp {
+    fn sheet() warp {
         if mode == 1 {
             mode = 0;
         } else {

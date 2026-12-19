@@ -220,6 +220,7 @@ pub fn fixed_menu_values(id: &str) -> Option<&'static [&'static str]> {
         "math_op" => MATH_OPS,
         "greater_than" => GREATER_THAN,
         "current_menu" => CURRENT_MENU,
+        "sensing_keyoptions" => KEYS,
         _ => return None,
     })
 }
@@ -352,7 +353,8 @@ pub fn menu(id: &str) -> Option<&'static MenuSpec> {
 /// the state, and a tap that begins and ends between two frames is over before
 /// any block runs — which is why they are here rather than absent.
 ///
-/// The last five are `KEYS_EXTENDED`: the extended runtimes are wider again.
+/// These are the key names vanilla Scratch 3 knows. The extended runtimes add
+/// more; see `KEYS_EXTENDED`.
 pub static KEYS: &[&str] = &[
     "any",
     "space",
@@ -430,12 +432,6 @@ pub static KEYS: &[&str] = &[
     "|",
     "}",
     "~",
-    // The extended runtimes' own named keys, last. See `KEYS_EXTENDED`.
-    "backspace",
-    "delete",
-    "escape",
-    "shift",
-    "control",
 ];
 
 /// The key names only the extended runtimes accept.

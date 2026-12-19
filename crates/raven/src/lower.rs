@@ -21,19 +21,17 @@
 //!
 //! # The virtual memory system
 //!
-//! Every raven local — a `let`, a `for` counter, a procedure's return value —
+//! Every raven local — a `let`, a `for` counter, a function's return value —
 //! lives in one list for the whole project, `_vms`, addressed by a compile-time
 //! constant 1-based cell index. There is **one** arena: the stage declares it,
 //! every target reads the same cells, and no sprite owns a private arena. A cell
 //! belongs to its **declaration site**, not to a
 //! call: it is allocated once, the same way for every run, and every execution
 //! of the code that reads it sees the same cell. That is what makes the emitted
-//! project a fixed tree of blocks, and it is why a recursive `proc` may not
-//! declare a `let` at all — every level of the recursion would share the one
-//! cell, and the program would quietly read another level's value. [`Unit`]
-//! builds the procedure call graph and refuses such a `let`; a recursive `proc`
-//! must pass values as parameters, keep them in a `var`, or recurse without
-//! block-local storage.
+//! project a fixed tree of blocks, and it is why a recursive `fn` is refused:
+//! every level of the recursion would share the one cell, and the program would
+//! quietly read another level's value. [`Unit`] builds the function call graph
+//! and refuses recursion.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -61,10 +59,10 @@ const PRELUDE: &str = include_str!("prelude.rav");
 
 /// The name of the one list the whole project's fixed cells live in.
 ///
-/// There is exactly one VMS, and the stage declares it: every target's `var`s
-/// that are not Scratch's own, every `proc`'s frame, and every list or map that
-/// is only ever read or written in place are cells of this one list, so a cell
-/// index means the same thing in every target.
+/// There is exactly one VMS, and the stage declares it: every top-level and
+/// block `let`, every function frame, and every list or map that is only ever
+/// read or written in place are cells or runs of this one list, so an index
+/// means the same thing in every target.
 const VMS: &str = "_vms";
 
 /// The one list the whole project's *growing* runs live in.
@@ -89,18 +87,6 @@ const H_BASE: usize = 0;
 const H_LEN: usize = 1;
 /// How many cells the run has. Growing doubles it.
 const H_CAP: usize = 2;
-
-/// The name of the console list: every log line is one item of it.
-const CONSOLE: &str = "_console";
-
-/// The module the console's three functions live in. It is not a Scratch
-/// block, so it is not in the catalog: `console::log` is one `add` to
-/// [`CONSOLE`].
-const CONSOLE_MODULE: &str = "console";
-
-/// The prefix of the per-script stacks, one per script that keeps block-scoped
-/// state: `_stack0`, `_stack1`, …
-const STACK: &str = "_stack";
 
 /// How many cells one struct may occupy.
 ///
@@ -147,9 +133,7 @@ pub struct Layout {
 /// Cell indices are handed out once for the whole project, so the same index
 /// means the same cell in every target's emitted blocks. [`compile`] finishes
 /// every target before the stage declares the arena, because only then is the
-/// size of `_vms` known. The script stacks are numbered here too: a stack is
-/// per-script, so two scripts never share one, but the names are project-wide
-/// so a stage script and a sprite script cannot collide on `_stack1`.
+/// size of `_vms` known.
 #[derive(Debug, Default)]
 struct Memory {
     /// How many cells the fixed arena, [`VMS`], holds.
@@ -160,9 +144,6 @@ struct Memory {
     heap: usize,
     /// The starting value of each heap cell, by cell index - 1.
     heap_init: Vec<Option<rasm::Literal>>,
-    /// The deepest cell each script reaches, by project-wide script index. A
-    /// script that never allocates a cell gets no stack list at all.
-    stacks: Vec<usize>,
 }
 
 impl Memory {
@@ -203,34 +184,28 @@ impl Memory {
         }
         self.fixed_init[cell - 1] = Some(value);
     }
-
-    /// The next project-wide script index, which is also the stack it uses.
-    /// Scripts start at 1, so `_stack1` is the first.
-    fn alloc_script(&mut self) -> usize {
-        if self.stacks.is_empty() {
-            // Index 0 is never a script, so a stack list is never `_stack0`.
-            self.stacks.push(0);
-        }
-        let index = self.stacks.len();
-        self.stacks.push(0);
-        index
-    }
-
-    /// Record how deep a script's stack reaches.
-    fn note_stack(&mut self, index: usize, depth: usize) {
-        while self.stacks.len() <= index {
-            self.stacks.push(0);
-        }
-        self.stacks[index] = self.stacks[index].max(depth);
-    }
 }
 
 /// Compile every target.
 pub fn compile(program: &Program) -> Result<Output> {
     let prelude = Prelude::load()?;
     let mutations = mutated_lists(program);
+    let written = written_lists(program);
     let mut memory = Memory::default();
     let globals = Globals::collect(program, &mutations, &mut memory)?;
+    let mut boot_writes = Vec::new();
+    for var in &globals.vars {
+        if var.is_list {
+            boot_writes.extend(list_reset_stmts(
+                var.cell,
+                var.dynamic,
+                &var.items,
+                written.contains(&var.name),
+            ));
+        } else {
+            boot_writes.push(cell_write(var.cell, literal_to_expr(&var.init)));
+        }
+    }
     let mut files = Vec::new();
     let mut warnings = Vec::new();
     let mut layouts = Vec::new();
@@ -243,6 +218,7 @@ pub fn compile(program: &Program) -> Result<Output> {
             &mut memory,
             &prelude,
             mutations.clone(),
+            written.clone(),
         )?;
         let file = unit.run()?;
         if plan.kind == ast::TargetKind::Stage {
@@ -250,12 +226,24 @@ pub fn compile(program: &Program) -> Result<Output> {
         }
         warnings.extend(unit.warnings.iter().cloned());
         layouts.extend(unit.layouts());
+        boot_writes.extend(unit.bootstrap.iter().cloned());
         files.push(file);
     }
     // Every target allocates from the one arena, so the arena is declared once
     // the last of them has been compiled, on the stage that owns project state.
     if let Some(index) = stage_file {
         emit_globals(&globals, &memory, &mut files[index]);
+        if let Some(boot) = &globals.boot_broadcast {
+            let mut body = boot_writes;
+            body.push(mk_stmt("event_broadcast", vec![mk_str(boot.clone())]));
+            if let Some(target) = &mut files[index].target {
+                target.items.push(rasm::Item::Stmt(mk_block(
+                    "event_whenflagclicked",
+                    Vec::new(),
+                    body,
+                )));
+            }
+        }
     }
     Ok(Output {
         files,
@@ -293,7 +281,7 @@ fn scan_items(items: &[Item], names: &mut HashSet<String>) {
     for item in items {
         match item {
             Item::Script(script) => scan_stmts(&script.body, names),
-            Item::Proc(decl) => scan_stmts(&decl.body, names),
+            Item::Fn(decl) => scan_stmts(&decl.body, names),
             Item::Macro(decl) => {
                 if let MacroBody::Stmts(stmts) = &decl.body {
                     scan_stmts(stmts, names);
@@ -346,6 +334,104 @@ fn scan_stmts(stmts: &[Stmt], names: &mut HashSet<String>) {
     }
 }
 
+/// Lists and maps a program writes to at run time.
+///
+/// Growth decides which arena a list lives in. A top-level `let` also has to
+/// be put back to its initial contents on the green flag, and a read-only
+/// literal table never changes, so only declarations in this set get their
+/// items rewritten by the bootstrap script. This is a superset of the writes
+/// and includes every mutating method and index assignment.
+fn written_lists(program: &Program) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for plan in &program.targets {
+        scan_written(&items_of(&plan.main), &mut names);
+    }
+    for unit in program.modules() {
+        scan_written(&items_of(unit), &mut names);
+    }
+    names
+}
+
+fn scan_written(items: &[Item], names: &mut HashSet<String>) {
+    for item in items {
+        match item {
+            Item::Script(script) => scan_written_stmts(&script.body, names),
+            Item::Fn(decl) => scan_written_stmts(&decl.body, names),
+            Item::Macro(decl) => {
+                if let MacroBody::Stmts(stmts) = &decl.body {
+                    scan_written_stmts(stmts, names);
+                }
+            }
+            Item::Target(target) => scan_written(&target.items, names),
+            _ => {}
+        }
+    }
+}
+
+fn scan_written_stmts(stmts: &[Stmt], names: &mut HashSet<String>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Assign(assign) => {
+                if matches!(assign.target.path.first(), Some(ast::Accessor::Index(_))) {
+                    names.insert(assign.target.name.name.clone());
+                }
+            }
+            Stmt::CompoundAssign(assign) => {
+                if matches!(assign.target.path.first(), Some(ast::Accessor::Index(_))) {
+                    names.insert(assign.target.name.name.clone());
+                }
+            }
+            Stmt::Method(call) => {
+                if matches!(
+                    call.name.name.as_str(),
+                    "push" | "insert" | "remove" | "clear" | "pop" | "set"
+                ) {
+                    if let Expr::Name(path) = &call.receiver {
+                        if path.is_single() {
+                            names.insert(path.last().name.clone());
+                        }
+                    }
+                }
+            }
+            Stmt::If(stmt) => {
+                scan_written_stmts(&stmt.then_branch, names);
+                if let Some(otherwise) = &stmt.else_branch {
+                    scan_written_stmts(otherwise, names);
+                }
+            }
+            Stmt::Loop(stmt) => scan_written_stmts(&stmt.body, names),
+            Stmt::Match(stmt) => {
+                for arm in &stmt.arms {
+                    scan_written_stmts(&arm.body, names);
+                }
+            }
+            Stmt::Call(call) => {
+                if let Some(body) = &call.body {
+                    scan_written_stmts(body, names);
+                }
+            }
+            Stmt::Macro(call) => {
+                for arg in &call.args {
+                    if let MacroArg::Block(block) = arg {
+                        scan_written_stmts(block, names);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether any target or module declares a top-level `let`.
+fn has_top_lets(program: &Program) -> bool {
+    let has = |unit: &FileUnit| {
+        items_of(unit)
+            .iter()
+            .any(|item| matches!(item, Item::Var(_)))
+    };
+    program.targets.iter().any(|plan| has(&plan.main)) || program.modules().any(|unit| has(unit))
+}
+
 // ---------------------------------------------------------------------------
 // Project-wide declarations
 // ---------------------------------------------------------------------------
@@ -362,21 +448,12 @@ fn scan_stmts(stmts: &[Stmt], names: &mut HashSet<String>) {
 enum Storage {
     /// A cell or run of the project's one virtual memory system.
     Vms,
-    /// A real Scratch variable or list on the stage, reached by name.
-    ScratchGlobal,
-    /// A real Scratch variable or list of the declaring sprite, reached by name.
-    ScratchSprite,
 }
 
 impl Storage {
     /// Whether the storage is Scratch's own rather than a VMS cell.
     fn is_scratch(self) -> bool {
-        !matches!(self, Storage::Vms)
-    }
-
-    /// Whether a Scratch declaration belongs on the stage.
-    fn is_global(self) -> bool {
-        matches!(self, Storage::ScratchGlobal)
+        false
     }
 }
 
@@ -402,12 +479,8 @@ struct VarInfo {
     /// `true` when the list's run may grow. A run that grows lives in the heap,
     /// which is a list of its own so a large fixed table cannot stop it.
     dynamic: bool,
-    /// `true` when a list was declared `[]` rather than with items.
-    declared_empty: bool,
     /// The cell a scalar lives in, or the first cell of a list's handle, 1-based.
     cell: usize,
-    /// Where the declaration is, so generated raven-asm can point back at it.
-    pos: Pos,
 }
 
 impl VarInfo {
@@ -416,52 +489,7 @@ impl VarInfo {
     fn addr(&self) -> Addr {
         match self.storage {
             Storage::Vms => Addr::cell(self.cell, Arena::Vms),
-            Storage::ScratchGlobal | Storage::ScratchSprite => Addr::Scratch {
-                name: self.name.clone(),
-            },
         }
-    }
-
-    /// The Scratch list a `list<T>` is backed by, when the storage is Scratch's.
-    ///
-    /// A list no decorator and no `watch` asked for is a run of the arena and
-    /// has no Scratch list at all, so this is `None` for it.
-    fn as_list_item(&self, visible: bool) -> Option<rasm::Item> {
-        if !self.is_list || !self.storage.is_scratch() {
-            return None;
-        }
-        // A list declared `[]` starts empty; one with items starts with them.
-        let init = if self.declared_empty {
-            Vec::new()
-        } else {
-            self.items.clone()
-        };
-        Some(rasm::Item::List(rasm::ListDecl {
-            global: self.storage.is_global(),
-            visible,
-            monitor: rasm::MonitorSpec::default(),
-            name: self.name.clone(),
-            init,
-            pos: self.pos,
-        }))
-    }
-
-    /// The Scratch variable a Scratch-storage scalar is.
-    ///
-    /// A scalar is not a Scratch variable unless a decorator asked for one, so
-    /// this is `None` for a cell of an arena.
-    fn as_var_item(&self, visible: bool) -> Option<rasm::Item> {
-        if self.is_list || !self.storage.is_scratch() {
-            return None;
-        }
-        Some(rasm::Item::Var(rasm::VarDecl {
-            global: self.storage.is_global(),
-            visible,
-            monitor: rasm::MonitorSpec::default(),
-            name: self.name.clone(),
-            init: self.init.clone(),
-            pos: self.pos,
-        }))
     }
 }
 
@@ -469,13 +497,10 @@ impl VarInfo {
 #[derive(Debug, Default)]
 pub struct Globals {
     vars: Vec<VarInfo>,
-    /// Every name `watch`ed anywhere in the project, so a *sprite* that writes a
-    /// watched project-wide cell keeps its mirror in step too.
-    watches: HashSet<String>,
-    /// Whether anything anywhere logs to the console. Nothing that is not used
-    /// is emitted, and that includes the console itself.
-    console: bool,
     broadcasts: Vec<String>,
+    /// The hidden broadcast that starts user green-flag scripts after the
+    /// top-level `let` bootstrap has run, when the program has one.
+    boot_broadcast: Option<String>,
     stage_costumes: Vec<String>,
     stage_sounds: Vec<String>,
     sprite_names: Vec<String>,
@@ -490,19 +515,6 @@ impl Globals {
         // name it. Two of them may not share a name.
         let mut seen: HashMap<String, PathBuf> = HashMap::new();
 
-        // Every `watch` first: a `var` declared above its `watch` is still a
-        // watched list, and that decides whether it is a Scratch list at all.
-        for plan in &program.targets {
-            for name in watch_names(&plan.main) {
-                globals.watches.insert(name);
-            }
-        }
-        for unit in program.modules() {
-            for name in watch_names(unit) {
-                globals.watches.insert(name);
-            }
-        }
-
         let mut visit = |unit: &FileUnit, globals: &mut Globals| -> Result<()> {
             let is_stage = unit
                 .file
@@ -510,6 +522,30 @@ impl Globals {
                 .is_some_and(|t| t.kind == ast::TargetKind::Stage);
             let is_module = unit.file.target().is_none();
             for item in items_of(unit) {
+                if is_module {
+                    if let Item::Sound(sound) = item {
+                        return Err(Error::new(unit.source.error(
+                            sound.span.pos,
+                            format!("`{}` is a sound declared in a module", sound.name),
+                        ))
+                        .note("a module has no target, so it cannot own a sound")
+                        .note(
+                            "declare the sound inside the `sprite` or `stage` block that plays it",
+                        ));
+                    }
+                    if !item.is_public() && !matches!(item, Item::Costume(_)) {
+                        let (name, pos) = item
+                            .name()
+                            .map(|name| (name.name.clone(), name.span.pos))
+                            .unwrap_or_else(|| ("?".to_string(), Pos::new(1, 1)));
+                        return Err(Error::new(unit.source.error(
+                            pos,
+                            format!("`{name}` is declared in a module without `pub`"),
+                        ))
+                        .note("a module has no target, so every item it declares must be `pub`")
+                        .note("write `pub` for an item other files may import, or move it into a target"));
+                    }
+                }
                 match &item {
                     Item::Var(var) => {
                         if is_module && !var.public {
@@ -524,7 +560,7 @@ impl Globals {
                                     )
                                     .span(var.name.span.len.max(1))
                                     .note("a module has no target, so a name it declares is either `pub` — visible to every file that `use`s it — or nowhere")
-                                    .note("write `pub var` for shared state, or move the declaration into the target that needs it"),
+                                    .note("write `pub let` for shared state, or move the declaration into the target that needs it"),
                             ));
                         }
                         if let Some(error) = reserved(&var.name.name, var.name.span, &unit.source) {
@@ -533,10 +569,8 @@ impl Globals {
                         let storage = storage_of(var, &unit.source, is_stage, is_module)?;
                         // A file-private VMS declaration belongs to its target:
                         // `Unit` registers it and allocates its cell, while the
-                        // name stays out of the project-wide table. A Scratch
-                        // global is project-wide storage even when its name is
-                        // not importable, so its name has to be unique.
-                        if !var.public && storage != Storage::ScratchGlobal {
+                        // name stays out of the project-wide table.
+                        if !var.public {
                             continue;
                         }
                         if let Some(first) = seen.get(&var.name.name) {
@@ -554,7 +588,7 @@ impl Globals {
                         if !var.public {
                             continue;
                         }
-                        let mut info = var_info(var, storage)?;
+                        let mut info = var_info(var, storage, &unit.source)?;
                         if info.ty.is_place() {
                             return Err(Error::new(
                                 unit.source
@@ -571,22 +605,13 @@ impl Globals {
                             ));
                         }
                         if info.is_list {
-                            if globals.watches.contains(&var.name.name) {
-                                // A watched list is a real Scratch list: it is
-                                // the one thing that can carry a monitor.
-                                info.storage = Storage::ScratchGlobal;
-                            } else if info.storage.is_scratch() {
-                                // Scratch's own list, by name.
-                            } else if mutates.contains(&var.name.name) {
+                            if mutates.contains(&var.name.name) {
                                 // A run that may grow lives in the heap.
                                 info.dynamic = true;
                                 info.cell = memory.alloc_heap_complex(&info.items);
                             } else {
                                 info.cell = memory.alloc_complex(&info.items);
                             }
-                        } else if info.storage.is_scratch() {
-                            // A real Scratch variable; nothing is allocated in
-                            // the arena.
                         } else {
                             // A project-wide scalar is a cell of the one arena;
                             // the index means the same thing in every target.
@@ -596,9 +621,12 @@ impl Globals {
                         globals.vars.push(info);
                     }
                     Item::Watch(watch) => {
-                        for name in &watch.names {
-                            globals.watches.insert(name.name.clone());
-                        }
+                        return Err(Error::new(
+                            unit.source
+                                .error(watch.span.pos, "`watch` is not part of raven 1.0")
+                                .span(watch.span.len.max(1))
+                                .note("raven programs own no Scratch variables; all state lives in the VMS"),
+                        ));
                     }
                     Item::Broadcast(broadcast) => {
                         if !globals.broadcasts.contains(&broadcast.name) {
@@ -632,16 +660,21 @@ impl Globals {
                     }
                 }
             }
-            globals.console |= items_use_console(&items_of(&plan.main));
         }
         for unit in program.modules() {
             visit(unit, &mut globals)?;
-            globals.console |= items_use_console(&items_of(unit));
         }
         for plan in &program.targets {
             if plan.kind == ast::TargetKind::Sprite {
                 globals.sprite_names.push(plan.name.clone());
             }
+        }
+        if has_top_lets(program) {
+            let mut name = "__raven_boot".to_string();
+            while globals.broadcasts.iter().any(|b| b == &name) {
+                name.push('_');
+            }
+            globals.boot_broadcast = Some(name);
         }
         Ok(globals)
     }
@@ -656,18 +689,6 @@ impl Globals {
         let var = self.vars.iter().find(|v| v.name == name && !v.is_list)?;
         Some((var.addr(), var.ty))
     }
-}
-
-/// The names every `watch` in a unit asks for.
-fn watch_names(unit: &FileUnit) -> Vec<String> {
-    items_of(unit)
-        .iter()
-        .filter_map(|item| match item {
-            Item::Watch(watch) => Some(watch.names.iter().map(|n| n.name.clone())),
-            _ => None,
-        })
-        .flatten()
-        .collect()
 }
 
 /// Record the value a cell of a declared arena starts with.
@@ -714,104 +735,10 @@ fn lay_out_complex(
     handle
 }
 
-/// Whether any of these items logs to the console.
-fn items_use_console(items: &[Item]) -> bool {
-    items.iter().any(|item| match item {
-        Item::Target(target) => items_use_console(&target.items),
-        Item::Script(script) => {
-            stmts_use_console(&script.body) || script.hat.args.iter().any(expr_uses_console)
-        }
-        Item::Proc(proc) => stmts_use_console(&proc.body),
-        Item::Fn(function) => expr_uses_console(&function.body),
-        Item::Macro(decl) => match &decl.body {
-            MacroBody::Expr(expr) => expr_uses_console(expr),
-            MacroBody::Stmts(stmts) => stmts_use_console(stmts),
-        },
-        _ => false,
-    })
-}
-
-fn stmts_use_console(stmts: &[Stmt]) -> bool {
-    stmts.iter().any(|stmt| match stmt {
-        Stmt::Let(decl) => expr_uses_console(&decl.value),
-        Stmt::Var(decl) => match &decl.init {
-            // A declaration starts from literals, which cannot call anything.
-            ast::Initializer::Value(_) | ast::Initializer::Items(_) => false,
-            ast::Initializer::Fields(fields) => fields.iter().any(|(_, e)| expr_uses_console(e)),
-        },
-        Stmt::Assign(assign) => expr_uses_console(&assign.value),
-        Stmt::CompoundAssign(assign) => expr_uses_console(&assign.value),
-        Stmt::Return(ret) => ret.value.as_ref().is_some_and(expr_uses_console),
-        Stmt::Call(call) => {
-            call_is_console(&call.callee)
-                || call.args.iter().any(expr_uses_console)
-                || call.body.as_ref().is_some_and(|b| stmts_use_console(b))
-        }
-        Stmt::Method(stmt) => stmt.args.iter().any(expr_uses_console),
-        Stmt::If(stmt) => {
-            expr_uses_console(&stmt.cond)
-                || stmts_use_console(&stmt.then_branch)
-                || stmt
-                    .else_branch
-                    .as_ref()
-                    .is_some_and(|b| stmts_use_console(b))
-        }
-        Stmt::Loop(stmt) => {
-            let counted = match &stmt.kind {
-                ast::LoopKind::Repeat(e) | ast::LoopKind::RepeatUntil(e) => expr_uses_console(e),
-                ast::LoopKind::Forever => false,
-            };
-            counted || stmts_use_console(&stmt.body)
-        }
-        Stmt::Match(stmt) => {
-            expr_uses_console(&stmt.subject)
-                || stmt.arms.iter().any(|arm| stmts_use_console(&arm.body))
-        }
-        Stmt::Macro(call) => call.args.iter().any(macro_arg_uses_console),
-        Stmt::Param(_) => false,
-    })
-}
-
-fn macro_arg_uses_console(arg: &MacroArg) -> bool {
-    match arg {
-        MacroArg::Expr(expr) => expr_uses_console(expr),
-        MacroArg::Block(stmts) => stmts_use_console(stmts),
-        MacroArg::Ident(_) | MacroArg::Param(_) => false,
-    }
-}
-
-fn expr_uses_console(expr: &Expr) -> bool {
-    match expr {
-        Expr::Call(call) => {
-            call_is_console(&call.callee) || call.args.iter().any(expr_uses_console)
-        }
-        Expr::Index { list, index, .. } => expr_uses_console(list) || expr_uses_console(index),
-        Expr::Field { base, .. } => expr_uses_console(base),
-        Expr::Method { receiver, args, .. } => {
-            expr_uses_console(receiver) || args.iter().any(expr_uses_console)
-        }
-        Expr::Struct { fields, .. } => fields.iter().any(|(_, e)| expr_uses_console(e)),
-        Expr::Unary { operand, .. } => expr_uses_console(operand),
-        Expr::Binary { lhs, rhs, .. } => expr_uses_console(lhs) || expr_uses_console(rhs),
-        Expr::Interpolated { parts, .. } => parts.iter().any(|part| match part {
-            ast::InterpPart::Text(_) => false,
-            ast::InterpPart::Hole(expr) => expr_uses_console(expr),
-        }),
-        Expr::Macro(call) => call.args.iter().any(macro_arg_uses_console),
-        _ => false,
-    }
-}
-
-/// `console::log`, `console::clear` or `console::count`.
-fn call_is_console(path: &ast::Path) -> bool {
-    let names: Vec<&str> = path.segments.iter().map(|s| s.name.as_str()).collect();
-    matches!(names.as_slice(), ["console", _] | ["std", "console", _])
-}
-
 /// Every item a file declares, whether at the top level or inside a target.
 ///
 /// A file that declares a target may still declare items beside it — a
-/// `struct`, or a `proc` shared by the target's scripts — and they belong to
+/// `struct`, or an `fn` shared by the target's scripts — and they belong to
 /// that target. Before this, they were parsed and then silently ignored.
 fn items_of(unit: &FileUnit) -> Vec<Item> {
     match unit.file.target() {
@@ -833,7 +760,7 @@ fn short(path: &Path) -> String {
 
 /// A user declaration of a name the virtual memory system owns.
 fn reserved(name: &str, span: Span, source: &Source) -> Option<Error> {
-    if name == VMS || name == HEAP || name == CONSOLE || name.starts_with(STACK) {
+    if name == VMS || name == HEAP {
         Some(Error::new(
             source
                 .error(
@@ -841,7 +768,7 @@ fn reserved(name: &str, span: Span, source: &Source) -> Option<Error> {
                     format!("`{name}` is reserved for the virtual memory system"),
                 )
                 .span(span.len.max(1))
-                .note("every variable, `let`, `for` counter and procedure return value lives in it; pick another name"),
+                .note("every variable, `let`, `for` counter and function return value lives in it; pick another name"),
         ))
     } else if ["__vm_", "__vh_"]
         .iter()
@@ -854,7 +781,7 @@ fn reserved(name: &str, span: Span, source: &Source) -> Option<Error> {
                     format!("`{name}` is reserved for the memory manager"),
                 )
                 .span(span.len.max(1))
-                .note("`__vm_` and `__vh_` name the procedures that grow a run of an arena; pick another name"),
+                .note("`__vm_` and `__vh_` name the helpers that grow a run of an arena; pick another name"),
         ))
     } else {
         None
@@ -870,200 +797,224 @@ fn reserved(name: &str, span: Span, source: &Source) -> Option<Error> {
 /// own. A declaration with neither decorator is a cell or run of the one VMS
 /// arena.
 ///
-/// A decorator changes *where the storage is* and nothing else: the name, its
-/// type and every statement that reads or writes it are the same, so nothing
-/// else in the language needs to know. A decorator that is not one of the two is
-/// refused by name rather than ignored, and so is a second one on the same
-/// declaration.
+/// Raven 1.0 has no storage decorators: every declaration is lowered into the
+/// VMS, and a decorator is refused with a diagnostic pointing at the decorator.
 fn storage_of(
     var: &ast::VarDecl,
     source: &Source,
-    is_stage: bool,
-    is_module: bool,
+    _is_stage: bool,
+    _is_module: bool,
 ) -> Result<Storage> {
-    let mut global = false;
-    let mut sprite = false;
-    for decorator in &var.decorators {
-        let name = decorator.name.name.as_str();
-        let at = decorator.name.span;
-        if name != "scratch_global" && name != "scratch_sprite" {
-            let mut error = source
-                .error(at.pos, format!("there is no decorator called `@{name}`"))
-                .span(at.len.max(1))
-                .note("the decorators are `@scratch_global` and `@scratch_sprite`, which choose where a `var` or a `list` is stored");
-            if name == "scratch" {
-                error = error.note("`@scratch` is now `@scratch_global` or `@scratch_sprite`: say which Scratch storage the declaration wants");
-            }
-            return Err(Error::new(error));
-        }
-        if !decorator.args.is_empty() {
-            return Err(Error::new(
-                source
-                    .error(decorator.span.pos, format!("`@{name}` takes no arguments"))
-                    .span(decorator.span.len.max(1))
-                    .note(format!("write it as `@{name} var name: type = value;`")),
-            ));
-        }
-        if var.ty.is_place() {
-            return Err(Error::new(
-                source
-                    .error(
-                        at.pos,
-                        format!(
-                            "`{}` is a struct, so it cannot be a Scratch variable",
-                            var.name.name
-                        ),
-                    )
-                    .span(at.len.max(1))
-                    .note("a struct is a run of cells, laid out by the compiler")
-                    .note("a Scratch variable is one cell, reached by name"),
-            ));
-        }
-        if name == "scratch_global" {
-            if global {
-                return Err(decorated_twice(var, source, at, name));
-            }
-            global = true;
-        } else {
-            if sprite {
-                return Err(decorated_twice(var, source, at, name));
-            }
-            if is_module {
-                return Err(Error::new(
-                    source
-                        .error(
-                            at.pos,
-                            format!(
-                                "`{}` is `@scratch_sprite`, but a module has no target",
-                                var.name.name
-                            ),
-                        )
-                        .span(at.len.max(1))
-                        .note("a sprite-local Scratch value belongs to one sprite, and a module belongs to none")
-                        .note("declare it inside the `sprite` block that needs it, or use `@scratch_global`"),
-                ));
-            }
-            if is_stage {
-                return Err(Error::new(
-                    source
-                        .error(
-                            at.pos,
-                            format!(
-                                "`{}` is `@scratch_sprite`, but the stage has no sprite-local storage",
-                                var.name.name
-                            ),
-                        )
-                        .span(at.len.max(1))
-                        .note("a stage's variables and lists are project-wide")
-                        .note("write `@scratch_global` for a real Scratch variable, or drop the decorator for a VMS cell"),
-                ));
-            }
-            sprite = true;
-        }
-    }
-    if global && sprite {
+    if let Some(decorator) = var.decorators.first() {
         return Err(Error::new(
             source
                 .error(
-                    var.name.span.pos,
-                    format!(
-                        "`{}` is decorated with both `@scratch_global` and `@scratch_sprite`",
-                        var.name.name
-                    ),
+                    decorator.name.span.pos,
+                    format!("`@{}` is not available in raven 1.0", decorator.name.name),
                 )
-                .span(var.name.span.len.max(1))
-                .note("the two name different storage; keep one of them"),
+                .span(decorator.name.span.len.max(1))
+                .note("raven 1.0 forbids raw Scratch variables and lists; every declaration is lowered into the VMS")
+                .note("remove the decorator"),
         ));
     }
-    if sprite && var.public {
-        return Err(Error::new(
-            source
-                .error(
-                    var.name.span.pos,
-                    format!(
-                        "`{}` is `@scratch_sprite`, so it cannot be `pub`",
-                        var.name.name
-                    ),
-                )
-                .span(var.name.span.len.max(1))
-                .note("a `pub` name is importable by other files, and a sprite-local Scratch value belongs to one sprite")
-                .note("use `@scratch_global` for a Scratch value other files can name, or drop `pub`"),
-        ));
-    }
-    Ok(match (global, sprite) {
-        (true, _) => Storage::ScratchGlobal,
-        (_, true) => Storage::ScratchSprite,
-        _ => Storage::Vms,
-    })
+    Ok(Storage::Vms)
 }
 
-/// A declaration wearing the same decorator twice.
-fn decorated_twice(var: &ast::VarDecl, source: &Source, at: Span, name: &str) -> Error {
-    Error::new(
-        source
-            .error(
-                at.pos,
-                format!("`{}` is decorated with `@{name}` twice", var.name.name),
-            )
-            .span(at.len.max(1)),
-    )
-}
-
-fn var_info(var: &ast::VarDecl, storage: Storage) -> Result<VarInfo> {
-    let is_list = var.ty.is_list();
-    // A struct is a place, not a value: it has no single starting value, so it
-    // is laid out by the caller and this entry only carries its type.
-    if var.ty.is_place() {
-        return Ok(VarInfo {
-            name: var.name.name.clone(),
-            ty: var.ty,
-            init: rasm::Literal::Str(String::new()),
-            items: Vec::new(),
-            is_list: false,
-            storage,
-            dynamic: false,
-            declared_empty: false,
-            cell: 0,
-            pos: var.span.pos,
-        });
-    }
+fn var_info(var: &ast::VarDecl, storage: Storage, source: &Source) -> Result<VarInfo> {
+    let name = var.name.name.clone();
+    let declared = var.ty;
+    let mut ty = declared;
+    let mut init = rasm::Literal::Str(String::new());
     let mut items = Vec::new();
-    let init = match (&var.init, is_list) {
-        (ast::Initializer::Value(literal), false) => to_literal(literal),
-        (ast::Initializer::Items(list_items), true) => {
-            items = list_items.iter().map(to_literal).collect();
-            rasm::Literal::Str(String::new())
+    let mut is_list = false;
+
+    match &var.init {
+        ast::Initializer::Value(expr) => {
+            if let Some(declared) = declared {
+                if !declared.is_scalar() {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                var.name.span.pos,
+                                format!(
+                                    "`{name}` is `{}`, so it starts with `[ … ]` or a struct literal",
+                                    declared.name()
+                                ),
+                            )
+                            .span(var.name.span.len.max(1)),
+                    ));
+                }
+            }
+            let literal = top_level_literal(expr, source)?;
+            if let Some(declared) = declared {
+                if literal.ty() != declared {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                expr.span().pos,
+                                format!(
+                                    "`{name}` is `{}`, but its value is `{}`",
+                                    declared.name(),
+                                    literal.ty().name()
+                                ),
+                            )
+                            .span(expr.span().len.max(1)),
+                    ));
+                }
+            }
+            ty = Some(literal.ty());
+            init = to_literal(&literal);
         }
-        (ast::Initializer::Fields(_), _) => {
-            return Err(Error::msg(format!(
-                "`{}` is not a struct, so it cannot be built from fields",
-                var.name.name
-            )))
+        ast::Initializer::Items(exprs) => {
+            match declared {
+                Some(Ty::Map(..)) => {
+                    if !exprs.is_empty() {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    var.name.span.pos,
+                                    format!("`{name}` is a map, so it starts as `= []`"),
+                                )
+                                .span(var.name.span.len.max(1)),
+                        ));
+                    }
+                }
+                Some(Ty::List(element)) => {
+                    for expr in exprs {
+                        let literal = top_level_literal(expr, source)?;
+                        if literal.ty() != Ty::from(element) {
+                            return Err(Error::new(
+                                source
+                                    .error(
+                                        expr.span().pos,
+                                        format!(
+                                            "`{name}` is `{}`, but this item is `{}`",
+                                            Ty::List(element).name(),
+                                            literal.ty().name()
+                                        ),
+                                    )
+                                    .span(expr.span().len.max(1)),
+                            ));
+                        }
+                        items.push(to_literal(&literal));
+                    }
+                }
+                Some(other) => {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                var.name.span.pos,
+                                format!(
+                                    "`{name}` is `{}`, so it takes one value rather than a list",
+                                    other.name()
+                                ),
+                            )
+                            .span(var.name.span.len.max(1)),
+                    ));
+                }
+                None => {
+                    let Some(first) = exprs.first() else {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    var.name.span.pos,
+                                    format!("`{name}` needs a type: an empty list cannot infer its element type"),
+                                )
+                                .span(var.name.span.len.max(1))
+                                .note(format!("write `let {name}: list<num> = [];`")),
+                        ));
+                    };
+                    let first = top_level_literal(first, source)?;
+                    let element = match first.ty() {
+                        Ty::Num => Scalar::Num,
+                        Ty::Str => Scalar::Str,
+                        Ty::Bool => Scalar::Bool,
+                        _ => unreachable!("a literal is always scalar"),
+                    };
+                    for expr in exprs {
+                        let literal = top_level_literal(expr, source)?;
+                        if literal.ty() != Ty::from(element) {
+                            return Err(Error::new(
+                                source
+                                    .error(
+                                        expr.span().pos,
+                                        format!(
+                                            "`{name}` is `{}`, but this item is `{}`",
+                                            Ty::List(element).name(),
+                                            literal.ty().name()
+                                        ),
+                                    )
+                                    .span(expr.span().len.max(1)),
+                            ));
+                        }
+                        items.push(to_literal(&literal));
+                    }
+                    ty = Some(Ty::List(element));
+                }
+            }
+            is_list = true;
         }
-        (ast::Initializer::Value(_), true) => {
-            return Err(Error::msg(format!(
-                "`{}` is a list, so it needs `= []`",
-                var.name.name
-            )))
+        ast::Initializer::Fields(struct_name, _) => {
+            let inferred = Ty::Struct(crate::ty::intern_struct(&struct_name.name));
+            if let Some(declared) = declared {
+                if !matches!(declared, Ty::Struct(_)) {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                var.name.span.pos,
+                                format!(
+                                    "`{name}` is `{}`, so it cannot be built from fields",
+                                    declared.name()
+                                ),
+                            )
+                            .span(var.name.span.len.max(1)),
+                    ));
+                }
+                if declared != inferred {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                struct_name.span.pos,
+                                format!(
+                                    "`{name}` is declared `{}`, but its initializer is `{}`",
+                                    declared.name(),
+                                    struct_name.name
+                                ),
+                            )
+                            .span(struct_name.span.len.max(1)),
+                    ));
+                }
+            }
+            ty = Some(inferred);
         }
-        (ast::Initializer::Items(_), false) => {
-            return Err(Error::msg(format!(
-                "`{}` is a scalar, so it takes one value rather than a list",
-                var.name.name
-            )))
-        }
-    };
+    }
+
+    let ty = ty.expect("every initializer determines a type");
+    if !ty.is_place() {
+        is_list = ty.is_list();
+    }
     Ok(VarInfo {
-        name: var.name.name.clone(),
-        ty: var.ty,
+        name,
+        ty,
         init,
         items,
         is_list,
         storage,
         dynamic: false,
-        declared_empty: is_list && var.init_items_empty(),
         cell: 0,
-        pos: var.span.pos,
+    })
+}
+
+/// A top-level `let` starts from a literal, so its value can be written by the
+/// single green-flag bootstrap without pulling target-local code into it.
+fn top_level_literal(expr: &Expr, source: &Source) -> Result<ast::Literal> {
+    literal_of(expr).ok_or_else(|| {
+        Error::new(
+            source
+                .error(expr.span().pos, "a top-level `let` starts from a literal")
+                .span(expr.span().len.max(1))
+                .note("a computed starting value belongs in an `on flag_clicked` script"),
+        )
     })
 }
 
@@ -1354,7 +1305,7 @@ impl Helper {
             Helper::Pop => &[],
             Helper::Index => &[("value", ParamKind::String), ("out", ParamKind::Number)],
             // `out` is last in every value helper: the caller appends the cell it
-            // wants the answer in, and a procedure call's arguments are
+            // wants the answer in, and a function call's arguments are
             // positional.
             Helper::Text => &[("letters", ParamKind::Number), ("out", ParamKind::Number)],
         }
@@ -1713,6 +1664,7 @@ fn helper_proc(kind: Helper, space: Space, temps: &[usize]) -> rasm::Item {
         params: helper_params(kind),
         warp: true,
         body,
+        proccode: None,
         pos: Pos::default(),
     })
 }
@@ -1725,18 +1677,6 @@ fn arena_clear(list: &str) -> rasm::Stmt {
 /// `add value to <list>` — the *push* half of the stack.
 fn arena_push(list: &str, value: rasm::Expr) -> rasm::Stmt {
     mk_stmt("data_addtolist", vec![value, mk_str(list)])
-}
-
-/// `delete (cell) of <list>` — the *pop* half of the stack.
-///
-/// The cell is the one the popped value was pushed at, which is the top of the
-/// stack by construction, so a plain index is enough and no length lookup is
-/// needed.
-fn arena_pop(cell: usize, list: &str) -> rasm::Stmt {
-    mk_stmt(
-        "data_deleteoflist",
-        vec![mk_num(cell.to_string()), mk_str(list)],
-    )
 }
 
 /// `if (length of <list>) < (index) { repeat until it is not { add "" } }`.
@@ -1810,6 +1750,47 @@ fn literal_of(expr: &Expr) -> Option<ast::Literal> {
     })
 }
 
+/// A literal as a raven-asm expression.
+fn literal_to_expr(literal: &rasm::Literal) -> rasm::Expr {
+    match literal {
+        rasm::Literal::Number(text) => mk_num(text.clone()),
+        rasm::Literal::Str(text) => mk_str(text.clone()),
+        rasm::Literal::Bool(value) => mk_bool(*value),
+    }
+}
+
+/// Put a top-level list back to its initial handle and, when the program can
+/// change its items, back to its initial items.
+///
+/// The run stays where the compiler laid it out; only the handle's three cells
+/// and the item cells of a list the program writes are reset. A read-only
+/// literal table therefore costs three writes, not one per item.
+fn list_reset_stmts(
+    cell: usize,
+    dynamic: bool,
+    items: &[rasm::Literal],
+    written: bool,
+) -> Vec<rasm::Stmt> {
+    let space = if dynamic { Space::Heap } else { Space::Fixed };
+    let list = space.list();
+    let base = if items.is_empty() { 0 } else { cell + HANDLE };
+    let mut out = vec![
+        arena_write(cell + H_BASE, list, mk_num(base.to_string())),
+        arena_write(cell + H_LEN, list, mk_num(items.len().to_string())),
+        arena_write(cell + H_CAP, list, mk_num(items.len().to_string())),
+    ];
+    if written {
+        for (index, item) in items.iter().enumerate() {
+            out.push(arena_write(
+                cell + HANDLE + index,
+                list,
+                literal_to_expr(item),
+            ));
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // The prelude
 // ---------------------------------------------------------------------------
@@ -1877,31 +1858,6 @@ impl MacroDef {
         }
     }
 
-    fn from_fn(decl: &ast::FnDecl, path: &Path) -> Self {
-        let params: Vec<ast::MacroParam> = decl
-            .params
-            .iter()
-            .map(|param| ast::MacroParam {
-                name: param.name.clone(),
-                kind: ast::MacroParamKind::Expr(Some(param.ty)),
-                span: param.span,
-            })
-            .collect();
-        // `fn` parameters are written without `$`, so the body's references to
-        // them are plain names: turn them into parameters before the expander
-        // sees them, which is the whole of the sugar.
-        let names: Vec<String> = decl.params.iter().map(|p| p.name.name.clone()).collect();
-        let body = paramify(&decl.body, &names);
-        Self {
-            name: decl.name.name.clone(),
-            params,
-            result: ast::MacroResult::Expr(decl.ret),
-            body: MacroBody::Expr(body),
-            origin: Origin::File(path.to_path_buf()),
-            defined_at: decl.name.span,
-        }
-    }
-
     /// Where this macro came from, for a diagnostic note.
     fn origin_note(&self) -> String {
         match &self.origin {
@@ -1927,18 +1883,20 @@ impl MacroDef {
 }
 
 // ---------------------------------------------------------------------------
-// Procedures
+// Functions
 // ---------------------------------------------------------------------------
 
+/// A run-time function, lowered to a hidden custom block over the VMS.
 #[derive(Clone, Debug)]
-struct ProcInfo {
+struct FuncInfo {
     name: String,
     params: Vec<(String, Scalar)>,
-    /// `Some` when the procedure declares `-> ty` and returns a value.
+    /// `None` for a function used for its effects.
     ret: Option<Ty>,
+    /// Whether the custom block runs without screen refreshes.
     warp: bool,
     body: Block,
-    /// Where the `proc` name was written.
+    tail: Option<Expr>,
     defined_at: Span,
     source: Rc<Source>,
 }
@@ -1981,40 +1939,28 @@ impl StructInfo {
 /// The split is by **lifetime**, and it is what makes the memory dynamic:
 ///
 /// * [`Arena::Vms`] is the project's one arena, `_vms`, on the stage. It holds
-///   what has to outlive a script — a `var` that is not Scratch's own, and a
-///   `proc`'s frame, which a re-entrant
-///   (recursive) procedure shares with itself. It is declared with one item per
+///   what has to outlive a script — a top-level `let`, and a
+///   function's frame, which a recursive call
+///   shares with itself. It is declared with one item per
 ///   cell and never grows, because its size is decided by the program, not by
 ///   the data.
-/// * [`Arena::Stack`] is the running script's own stack, `_stack<n>`. Every
-///   block-scoped cell — a `let`, a `for` counter, a temporary — is *pushed*
-///   when its declaration runs and *popped* when its block ends, so the list
-///   grows and shrinks with the scopes that use it. Each script has its own, so
-///   two scripts running at once cannot see each other's frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Arena {
     Vms,
-    Stack(usize),
 }
 
 impl Arena {
     /// The list this arena lives in.
     fn list(self) -> String {
-        match self {
-            Arena::Vms => VMS.to_string(),
-            Arena::Stack(index) => format!("{STACK}{index}"),
-        }
+        VMS.to_string()
     }
 }
 
-/// Where a place lives: a constant cell of an arena, or a real Scratch variable
-/// a decorator asked for, reached by name.
+/// Where a place lives: a constant cell of an arena.
 #[derive(Clone, Debug)]
 enum Addr {
     /// A constant cell of an arena list.
     Cell { cell: usize, arena: Arena },
-    /// A real Scratch variable, named by the declaration it came from.
-    Scratch { name: String },
 }
 
 impl Addr {
@@ -2025,50 +1971,68 @@ impl Addr {
     fn read(&self) -> rasm::Expr {
         match self {
             Addr::Cell { cell, arena } => arena_read(*cell, &arena.list()),
-            Addr::Scratch { name } => mk_call("data_variable", vec![mk_str(name.clone())]),
         }
     }
 
     fn write(&self, value: rasm::Expr) -> rasm::Stmt {
         match self {
             Addr::Cell { cell, arena } => arena_write(*cell, &arena.list(), value),
-            Addr::Scratch { name } => {
-                mk_stmt("data_setvariableto", vec![mk_str(name.clone()), value])
-            }
-        }
-    }
-
-    /// The list this address is a stack in, when it is one.
-    ///
-    /// A stack cell is *pushed* rather than written, so the two callers that
-    /// allocate a body cell ask this first.
-    fn stack_list(&self) -> Option<String> {
-        match self {
-            Addr::Cell { arena, .. } if matches!(arena, Arena::Stack(_)) => Some(arena.list()),
-            _ => None,
         }
     }
 
     /// The same arena, `offset` cells further on.
-    ///
-    /// `None` for a Scratch variable: a struct is a run of cells and a Scratch
-    /// variable is one cell, so a decorator cannot name a struct — [`Unit::place`]
-    /// turns a miss into a diagnostic rather than a wrong constant.
-    fn offset(&self, offset: usize) -> Option<Self> {
+    fn offset(&self, offset: usize) -> Self {
         match self {
-            Addr::Cell { cell, arena } => Some(Addr::Cell {
+            Addr::Cell { cell, arena } => Addr::Cell {
                 cell: cell + offset,
                 arena: *arena,
-            }),
-            Addr::Scratch { .. } => None,
+            },
+        }
+    }
+
+    fn index(&self) -> usize {
+        match self {
+            Addr::Cell { cell, .. } => *cell,
         }
     }
 }
 
-/// The `proc` whose body is currently being lowered.
+/// Whether every path through a block returns a value.
+///
+/// `return` in either arm of an `if` is the only branching form the check
+/// treats as certainly returning; loops are conservatively not counted.
+fn block_returns(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        Stmt::Return(_) => true,
+        Stmt::If(branch) => {
+            block_returns(&branch.then_branch)
+                && branch
+                    .else_branch
+                    .as_ref()
+                    .is_some_and(|otherwise| block_returns(otherwise))
+        }
+        _ => false,
+    })
+}
+
+fn param_list(params: &[(String, Scalar)]) -> Vec<rasm::Param> {
+    params
+        .iter()
+        .map(|(param, kind)| rasm::Param {
+            name: param.clone(),
+            kind: match kind {
+                Scalar::Str => raven_asm::ast::ParamKind::String,
+                Scalar::Num => raven_asm::ast::ParamKind::Number,
+                Scalar::Bool => raven_asm::ast::ParamKind::Boolean,
+            },
+        })
+        .collect()
+}
+
+/// The function whose body is currently being lowered.
 #[derive(Clone, Debug)]
-struct ProcContext {
-    /// The procedure's name.
+struct FnContext {
+    /// The function's name.
     name: String,
     /// Where it was declared, for a diagnostic that has to point somewhere the
     /// user wrote rather than inside the prelude.
@@ -2087,20 +2051,17 @@ struct Unit<'a> {
     program: &'a Program,
     plan: &'a TargetPlan,
     globals: &'a Globals,
-    /// The project's one arena and its script stacks, shared with every other
-    /// target: a cell handed out here means the same thing in a sprite.
+    /// The project's one arena, shared with every other target: a cell handed
+    /// out here means the same thing in a sprite.
     memory: &'a mut Memory,
 
     macros: HashMap<String, Rc<MacroDef>>,
     consts: HashMap<String, ast::Literal>,
     /// The `struct`s this target can see, by interned id.
     structs: HashMap<crate::ty::StructId, Rc<StructInfo>>,
-    /// Names `watch`ed in this target: each gets a visible Scratch mirror.
-    watches: HashSet<String>,
-
     /// The target's own non-public variables, plus macro temporaries.
     locals: Vec<VarInfo>,
-    procs: HashMap<String, Rc<ProcInfo>>,
+    funcs: HashMap<String, Rc<FuncInfo>>,
     costumes: Vec<String>,
     sounds: Vec<String>,
 
@@ -2112,36 +2073,36 @@ struct Unit<'a> {
 
     /// The block scopes currently open, innermost last.
     scopes: Vec<HashMap<String, Local>>,
-    /// The target's own `var` declarations, which are in scope everywhere in
+    /// Block-local struct cells whose value has been moved away. Only a
+    /// block-local binding owns its frame; a top-level binding is shared state
+    /// and can always be copied from.
+    moved: HashSet<usize>,
+    /// The target's own top-level `let` declarations, which are in scope everywhere in
     /// the target rather than in one block.
     base_scope: HashMap<String, Local>,
     /// Which complex values have to be able to grow.
     mutations: HashSet<String>,
+    /// Which lists the program writes to, for the top-level bootstrap.
+    written: HashSet<String>,
+    /// The top-level `let` cells this target initializes after the green flag.
+    bootstrap: Vec<rasm::Stmt>,
     /// The memory-manager helpers this target needs.
     helpers: HashSet<(Helper, Space)>,
     /// The `_vms` cell a value-producing helper writes its answer into.
     out_fixed: Option<usize>,
     /// The `_heap` cell a value-producing helper writes its answer into.
     out_heap: Option<usize>,
-    /// The project-wide index of the script being lowered, which is also the
-    /// stack it uses. Scripts are numbered in source order across every target.
-    script: usize,
-    /// `true` while a script body is being lowered, so a block-scoped cell goes
-    /// on that script's stack rather than into the arena.
-    in_script: bool,
-    /// How many cells the running script's stack holds right now.
-    depth: usize,
     /// Statements a returning call hoisted above the statement being lowered.
     pre: Vec<rasm::Stmt>,
-    /// The return cell of each value-returning `proc` in this target.
+    /// The return cell of each value-returning function in this target.
     ret_cells: HashMap<String, usize>,
     /// How many expansions are open right now.
     macro_depth: usize,
     /// The macros whose definitions reach themselves, and a chain that says how.
     macro_cycles: HashMap<String, Vec<String>>,
-    /// The `proc` body currently being lowered, if any.
-    proc_context: Option<ProcContext>,
-    /// The procedures that reach themselves, and a call chain that says how.
+    /// The function body currently being lowered, if any.
+    fn_context: Option<FnContext>,
+    /// The functions that reach themselves, and a call chain that says how.
     recursion: HashMap<String, Vec<String>>,
 }
 
@@ -2153,6 +2114,7 @@ impl<'a> Unit<'a> {
         memory: &'a mut Memory,
         prelude: &'a Prelude,
         mutations: HashSet<String>,
+        written: HashSet<String>,
     ) -> Result<Self> {
         let mut unit = Unit {
             program,
@@ -2162,9 +2124,8 @@ impl<'a> Unit<'a> {
             macros: prelude.macros.clone(),
             consts: HashMap::new(),
             structs: HashMap::new(),
-            watches: HashSet::new(),
             locals: Vec::new(),
-            procs: HashMap::new(),
+            funcs: HashMap::new(),
             costumes: Vec::new(),
             sounds: Vec::new(),
             warnings: Vec::new(),
@@ -2173,39 +2134,30 @@ impl<'a> Unit<'a> {
             pending: Vec::new(),
             emitted: HashSet::new(),
             scopes: Vec::new(),
+            moved: HashSet::new(),
             base_scope: HashMap::new(),
             mutations,
+            written,
+            bootstrap: Vec::new(),
             helpers: HashSet::new(),
             out_fixed: None,
             out_heap: None,
-            script: 0,
-            in_script: false,
-            depth: 0,
             pre: Vec::new(),
             ret_cells: HashMap::new(),
             macro_depth: 0,
             macro_cycles: HashMap::new(),
-            proc_context: None,
+            fn_context: None,
             recursion: HashMap::new(),
         };
         unit.collect()?;
         unit.compute_recursion();
+        unit.reject_recursive_returning_fns()?;
         unit.compute_macro_cycles();
         Ok(unit)
     }
 
     /// Register every name the target can see.
     fn collect(&mut self) -> Result<()> {
-        // Every `watch` first: a list declared above its `watch` is still a
-        // watched list, and that decides whether it is a Scratch list at all.
-        for name in watch_names(&self.plan.main) {
-            self.watches.insert(name);
-        }
-        for module in &self.plan.modules {
-            for name in watch_names(module) {
-                self.watches.insert(name);
-            }
-        }
         let source = self.plan.main.source.clone();
         let items = items_of(&self.plan.main);
         let path = self.plan.main.path.clone();
@@ -2261,7 +2213,7 @@ impl<'a> Unit<'a> {
                 }
                 let is_stage = !is_module && self.plan.kind == ast::TargetKind::Stage;
                 let storage = storage_of(var, source, is_stage, is_module)?;
-                let mut info = var_info(var, storage)?;
+                let mut info = var_info(var, storage, source)?;
                 if let Ty::Struct(id) = info.ty {
                     // A struct is a frame: `size` cells, the first of which is
                     // the binding's own cell.
@@ -2273,43 +2225,37 @@ impl<'a> Unit<'a> {
                         var.name.name.clone(),
                         Local {
                             addr: Addr::cell(base, Arena::Vms),
-                            ty: var.ty,
+                            ty: info.ty,
                         },
                     );
+                    for offset in 0..layout.size {
+                        let cell = base + offset;
+                        let value = self
+                            .memory
+                            .fixed_init
+                            .get(cell - 1)
+                            .and_then(Clone::clone)
+                            .unwrap_or_else(|| rasm::Literal::Str(String::new()));
+                        self.bootstrap
+                            .push(cell_write(cell, literal_to_expr(&value)));
+                    }
                 } else if info.is_list {
-                    // A list no `watch` and no decorator asked for is a run of
-                    // an arena: a handle, then its starting items. Either one
-                    // makes it a real Scratch list, because a monitor is a
-                    // Scratch list and nothing else.
-                    if self.watches.contains(&var.name.name) && !info.storage.is_scratch() {
-                        info.storage = if is_stage {
-                            Storage::ScratchGlobal
-                        } else {
-                            Storage::ScratchSprite
-                        };
-                    } else if info.storage.is_scratch() {
-                        // Scratch's own list, by name.
-                    } else if self.mutations.contains(&info.name) {
+                    if self.mutations.contains(&info.name) {
                         info.dynamic = true;
                         info.cell = self.memory.alloc_heap_complex(&info.items);
                     } else {
                         info.cell = self.memory.alloc_complex(&info.items);
                     }
-                } else if info.storage.is_scratch() {
-                    // A real Scratch variable with the same name. Nothing is
-                    // allocated in the arena and no cell is written.
-                    self.base_scope.insert(
-                        var.name.name.clone(),
-                        Local {
-                            addr: Addr::Scratch {
-                                name: var.name.name.clone(),
-                            },
-                            ty: var.ty,
-                        },
+                    let resets = list_reset_stmts(
+                        info.cell,
+                        info.dynamic,
+                        &info.items,
+                        self.written.contains(&info.name),
                     );
+                    self.bootstrap.extend(resets);
                 } else {
                     // A target-level scalar is a cell of the one arena. It is in
-                    // scope for every script and every `proc` body of the
+                    // scope for every script and every function body of the
                     // target, so it goes in the base scope.
                     let cell = self.memory.alloc_fixed();
                     self.memory.set_fixed_init(cell, info.init.clone());
@@ -2318,9 +2264,11 @@ impl<'a> Unit<'a> {
                         var.name.name.clone(),
                         Local {
                             addr: Addr::cell(cell, Arena::Vms),
-                            ty: var.ty,
+                            ty: info.ty,
                         },
                     );
+                    self.bootstrap
+                        .push(cell_write(cell, literal_to_expr(&info.init)));
                 }
                 self.locals.push(info);
             }
@@ -2334,38 +2282,93 @@ impl<'a> Unit<'a> {
                 self.consts
                     .insert(decl.name.name.clone(), decl.value.clone());
             }
-            Item::Proc(decl) => {
-                if let Some(error) = reserved(&decl.name.name, decl.name.span, source) {
-                    return Err(error);
-                }
-                if self.procs.contains_key(&decl.name.name) {
-                    return Err(duplicate(source, &decl.name, "procedure"));
-                }
-                self.procs.insert(
-                    decl.name.name.clone(),
-                    Rc::new(ProcInfo {
-                        name: decl.name.name.clone(),
-                        params: decl
-                            .params
-                            .iter()
-                            .map(|p| (p.name.name.clone(), p.ty))
-                            .collect(),
-                        ret: decl.ret,
-                        warp: decl.warp,
-                        body: decl.body.clone(),
-                        defined_at: decl.name.span,
-                        source: source.clone(),
-                    }),
-                );
-            }
             Item::Fn(decl) => {
                 if let Some(error) = reserved(&decl.name.name, decl.name.span, source) {
                     return Err(error);
                 }
+                if self.funcs.contains_key(&decl.name.name) {
+                    return Err(duplicate(source, &decl.name, "function"));
+                }
                 self.check_macro_duplicate(source, &decl.name, "function")?;
-                self.macros.insert(
+                let mut params = Vec::with_capacity(decl.params.len());
+                for param in &decl.params {
+                    let scalar = match param.ty {
+                        Ty::Num => Scalar::Num,
+                        Ty::Str => Scalar::Str,
+                        Ty::Bool => Scalar::Bool,
+                        other => {
+                            let error = source
+                                .error(
+                                    param.name.span.pos,
+                                    format!(
+                                        "`fn` parameter `{}` is `{}`, which is not a value",
+                                        param.name.name,
+                                        other.name()
+                                    ),
+                                )
+                                .span(param.name.span.len.max(1))
+                                .note("an `fn` parameter is copied into a Scratch custom-block argument, so it must be `num`, `str` or `bool`");
+                            return Err(Error::new(error));
+                        }
+                    };
+                    params.push((param.name.name.clone(), scalar));
+                }
+                if let Some(ret) = decl.ret {
+                    if matches!(ret, Ty::List(_) | Ty::Map(_, _)) {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    decl.name.span.pos,
+                                    format!("`{}` cannot return `{}`", decl.name.name, ret.name()),
+                                )
+                                .span(decl.name.span.len.max(1))
+                                .note("a list or map is a declaration in the VMS, not a value; return a `num`, `str`, `bool` or `struct`"),
+                        ));
+                    }
+                }
+                if let Some(tail) = &decl.tail {
+                    if decl.ret.is_none() {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    tail.span().pos,
+                                    format!(
+                                        "`{}` ends with a value, but declares no return type",
+                                        decl.name.name
+                                    ),
+                                )
+                                .span(tail.span().len.max(1))
+                                .note("write `-> num`, `-> str`, `-> bool` or a struct type after the parameter list")
+                                .note("or make the tail a `return …;` statement and leave the function with no return type"),
+                        ));
+                    }
+                }
+                if decl.ret.is_some() && decl.tail.is_none() && !block_returns(&decl.body) {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                decl.name.span.pos,
+                                format!(
+                                    "`{}` declares a return type, but its body can finish without returning a value",
+                                    decl.name.name
+                                ),
+                            )
+                            .span(decl.name.span.len.max(1))
+                            .note("end the body with an expression, or make every path end in `return`"),
+                    ));
+                }
+                self.funcs.insert(
                     decl.name.name.clone(),
-                    Rc::new(MacroDef::from_fn(decl, path)),
+                    Rc::new(FuncInfo {
+                        name: decl.name.name.clone(),
+                        params,
+                        ret: decl.ret,
+                        warp: decl.warp,
+                        body: decl.body.clone(),
+                        tail: decl.tail.clone(),
+                        defined_at: decl.name.span,
+                        source: source.clone(),
+                    }),
                 );
             }
             Item::Macro(decl) => {
@@ -2386,12 +2389,14 @@ impl<'a> Unit<'a> {
                 self.structs.insert(info.0, Rc::new(info.1));
             }
             Item::Watch(decl) => {
-                for name in &decl.names {
-                    if let Some(error) = reserved(&name.name, name.span, source) {
-                        return Err(error);
-                    }
-                    self.watches.insert(name.name.clone());
-                }
+                return Err(Error::new(
+                    source
+                        .error(decl.span.pos, "`watch` is not part of raven 1.0")
+                        .span(decl.span.len.max(1))
+                        .note(
+                            "raven programs own no Scratch variables; all state lives in the VMS",
+                        ),
+                ));
             }
             Item::Broadcast(_)
             | Item::Costume(_)
@@ -2414,29 +2419,61 @@ impl<'a> Unit<'a> {
         }
     }
 
-    /// Record which procedures are recursive, and a chain through the cycle.
+    /// Record which functions are recursive, and a chain through the cycle.
     ///
     /// A `_vms` cell belongs to a declaration site, not to a call, so a `let`
-    /// inside a recursive `proc` would be one shared cell rather than storage per
-    /// call. The graph is syntactic: a `proc` calls another when a call statement
+    /// inside a recursive `fn` would be one shared cell rather than storage per
+    /// call. The graph is syntactic: a function calls another when a call statement
     /// or a call expression names it.
     fn compute_recursion(&mut self) {
+        let callable: HashSet<String> = self.funcs.keys().cloned().collect();
         let mut edges: HashMap<String, Vec<String>> = HashMap::new();
-        for (name, info) in &self.procs {
+        for (name, info) in &self.funcs {
             let mut calls = Vec::new();
             collect_calls_block(&info.body, &mut calls);
-            calls.retain(|called| self.procs.contains_key(called));
+            if let Some(tail) = &info.tail {
+                collect_calls_expr(tail, &mut calls);
+            }
+            calls.retain(|called| callable.contains(called));
             calls.sort();
             calls.dedup();
             edges.insert(name.clone(), calls);
         }
         let mut recursion = HashMap::new();
-        for name in self.procs.keys() {
+        for name in &callable {
             if let Some(chain) = cycle_through(&edges, name) {
                 recursion.insert(name.clone(), chain);
             }
         }
         self.recursion = recursion;
+    }
+
+    /// A returning `fn` keeps its result in one fixed VMS cell. Recursion would
+    /// let an inner call overwrite the value the outer call still has to return.
+    ///
+    /// A void `fn` that keeps everything in its parameters is a Scratch custom
+    /// block call and may recurse; a `let` inside it is refused where it is
+    /// lowered, because its VMS cell would be shared by every call.
+    fn reject_recursive_returning_fns(&self) -> Result<()> {
+        for (name, info) in &self.funcs {
+            if info.ret.is_none() {
+                continue;
+            }
+            if let Some(chain) = self.recursion.get(name) {
+                return Err(Error::new(
+                    info.source
+                        .error(
+                            info.defined_at.pos,
+                            format!("`{name}` is recursive and returns a value"),
+                        )
+                        .span(info.defined_at.len.max(1))
+                        .note(format!("the call cycle is {}", chain.join(" -> ")))
+                        .note("a returning `fn` keeps its result in one `_vms` cell, shared by every call")
+                        .note("pass the result through a parameter or top-level `let`, or write the repetition as a loop"),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Record which macros reach themselves through their own definitions.
@@ -2473,21 +2510,6 @@ impl<'a> Unit<'a> {
     fn run(&mut self) -> Result<rasm::File> {
         let source = self.plan.main.source.clone();
         let body = items_of(&self.plan.main);
-        // A `watch` names state: it has to be something this target can see.
-        for name in self.watches.clone() {
-            if !self.locals.iter().any(|v| v.name == name) && self.globals.var(&name).is_none() {
-                return Err(Error::new(
-                    source
-                        .error(
-                            Span::default().pos,
-                            format!("`{name}` is watched but never declared"),
-                        )
-                        .note(
-                            "`watch` follows a `var` or a `list` that is declared in this target",
-                        ),
-                ));
-            }
-        }
         let mut out: Vec<rasm::Item> = Vec::new();
 
         // Costumes and sounds first: a script may mention either by name, and the
@@ -2504,6 +2526,7 @@ impl<'a> Unit<'a> {
                             .center
                             .as_ref()
                             .and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
+                        bitmap_resolution: decl.bitmap_resolution,
                         pos: decl.span.pos,
                         path_pos: decl.path_span.pos,
                     }));
@@ -2513,6 +2536,9 @@ impl<'a> Unit<'a> {
                     out.push(rasm::Item::Sound(rasm::SoundDecl {
                         name: decl.name.clone(),
                         path: self.asset_path(&decl.path),
+                        format: decl.format.clone(),
+                        rate: decl.rate,
+                        sample_count: decl.sample_count,
                         pos: decl.span.pos,
                         path_pos: decl.path_span.pos,
                     }));
@@ -2542,6 +2568,7 @@ impl<'a> Unit<'a> {
                         .center
                         .as_ref()
                         .and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
+                    bitmap_resolution: decl.bitmap_resolution,
                     pos: decl.span.pos,
                     path_pos: decl.path_span.pos,
                 }));
@@ -2551,20 +2578,12 @@ impl<'a> Unit<'a> {
         let mut scripts: Vec<rasm::Stmt> = Vec::new();
         for item in &body {
             if let Item::Script(script) = item {
-                // Every script gets its own stack, numbered across the whole
-                // project, so two of them running at once cannot pull the ground
-                // out from under each other and no two share a name.
-                self.script = self.memory.alloc_script();
-                self.in_script = true;
-                self.depth = 0;
                 let stmt = self.script(script, &source)?;
-                self.in_script = false;
-                self.depth = 0;
                 scripts.push(stmt);
             }
         }
 
-        self.drain_procs(&mut out)?;
+        self.drain_functions(&mut out)?;
 
         // Every helper before the arena is declared, because a helper's own
         // temporaries are cells of that arena.
@@ -2574,49 +2593,10 @@ impl<'a> Unit<'a> {
             out.push(rasm::Item::Stmt(stmt));
         }
 
-        // Declarations first: the target's own Scratch variables, then its
-        // statements. The one arena and the stacks are project-wide and the
-        // stage declares them, in `emit_globals`.
+        // Declarations first: the one arena is project-wide and the stage
+        // declares it, in `emit_globals`.
         let mut locals: Vec<rasm::Item> = Vec::new();
-        locals.extend(
-            self.locals
-                .iter()
-                .filter_map(|v| v.as_var_item(self.watches.contains(&v.name))),
-        );
-        locals.extend(
-            self.locals
-                .iter()
-                .filter_map(|v| v.as_list_item(self.watches.contains(&v.name))),
-        );
         locals.append(&mut out);
-
-        // A `watch`ed scalar that is not Scratch's own is a real Scratch variable
-        // with a visible monitor, which the cell writes keep in step; a `watch`ed
-        // list is a real Scratch list, so its monitor is the list's own.
-        let mut mirrored: Vec<(&VarInfo, bool)> = self
-            .locals
-            .iter()
-            .filter(|v| !v.is_list && !v.storage.is_scratch() && self.watches.contains(&v.name))
-            .map(|v| (v, self.plan.kind == ast::TargetKind::Stage))
-            .collect();
-        let global_mirrors = self
-            .globals
-            .vars
-            .iter()
-            .filter(|v| !v.is_list && !v.storage.is_scratch() && self.watches.contains(&v.name))
-            .map(|v| (v, true));
-        mirrored.extend(global_mirrors);
-        for (var, global) in mirrored {
-            locals.push(rasm::Item::Var(rasm::VarDecl {
-                global,
-                visible: true,
-                monitor: rasm::MonitorSpec::default(),
-                name: var.name.clone(),
-                init: var.init.clone(),
-                pos: var.pos,
-            }));
-        }
-
         locals.extend(helpers);
         out = locals;
 
@@ -2642,9 +2622,7 @@ impl<'a> Unit<'a> {
 /// The one arena and its heap are declared here, once every target has been
 /// compiled, with **one item per cell** carrying its starting value: Scratch
 /// cannot grow a list by replacing into it, so a constant cell index only works
-/// because the list is sized at load time. The script stacks are global lists
-/// too — a stack is private to its script by its name, not by its target — and
-/// so is the console.
+/// because the list is sized at load time.
 fn emit_globals(globals: &Globals, memory: &Memory, file: &mut rasm::File) {
     let Some(target) = &mut file.target else {
         return;
@@ -2656,53 +2634,18 @@ fn emit_globals(globals: &Globals, memory: &Memory, file: &mut rasm::File) {
     if memory.heap > 0 {
         items.push(arena_item(HEAP, memory.heap, &memory.heap_init));
     }
-    for (index, high) in memory.stacks.iter().enumerate() {
-        if *high > 0 {
-            items.push(rasm::Item::List(rasm::ListDecl {
-                global: true,
-                visible: false,
-                monitor: rasm::MonitorSpec::default(),
-                name: format!("{STACK}{index}"),
-                init: Vec::new(),
-                pos: Pos::default(),
-            }));
-        }
-    }
-    // The console is a list, so a log line is one `add`. It is declared only
-    // when something logs, and its monitor starts hidden: the developer ticks
-    // it in the editor when wanted.
-    if globals.console {
-        items.push(rasm::Item::List(rasm::ListDecl {
-            global: true,
-            visible: false,
-            monitor: rasm::MonitorSpec::default(),
-            name: CONSOLE.to_string(),
-            init: Vec::new(),
-            pos: Pos::default(),
-        }));
-    }
-    // A project-wide `var` is declared on the stage whatever file wrote it, so
-    // Scratch-storage variables and lists land here, and a `watch` anywhere in
-    // the project is what makes one visible.
-    let watched = |name: &str| globals.watches.contains(name);
-    items.extend(
-        globals
-            .vars
-            .iter()
-            .filter_map(|v| v.as_var_item(watched(&v.name))),
-    );
-    items.extend(
-        globals
-            .vars
-            .iter()
-            .filter_map(|v| v.as_list_item(watched(&v.name))),
-    );
     items.extend(globals.broadcasts.iter().map(|name| {
         rasm::Item::Broadcast(rasm::BroadcastDecl {
             name: name.clone(),
             pos: Pos::default(),
         })
     }));
+    if let Some(boot) = &globals.boot_broadcast {
+        items.push(rasm::Item::Broadcast(rasm::BroadcastDecl {
+            name: boot.clone(),
+            pos: Pos::default(),
+        }));
+    }
     items.append(&mut target.items);
     target.items = items;
 }
@@ -2792,49 +2735,83 @@ impl<'a> Unit<'a> {
         out
     }
 
-    /// Emit every procedure reachable from the target's scripts, once.
-    fn drain_procs(&mut self, out: &mut Vec<rasm::Item>) -> Result<()> {
+    /// Emit every function reachable from the target's scripts, once.
+    fn drain_functions(&mut self, out: &mut Vec<rasm::Item>) -> Result<()> {
         while let Some(name) = self.pending.pop() {
             if !self.emitted.insert(name.clone()) {
                 continue;
             }
-            let Some(info) = self.procs.get(&name).cloned() else {
+            let Some(info) = self.funcs.get(&name).cloned() else {
                 continue;
             };
-            let params: Vec<rasm::Param> = info
-                .params
-                .iter()
-                .map(|(param, kind)| rasm::Param {
-                    name: param.clone(),
-                    kind: match kind {
-                        Scalar::Str => raven_asm::ast::ParamKind::String,
-                        Scalar::Num => raven_asm::ast::ParamKind::Number,
-                        Scalar::Bool => raven_asm::ast::ParamKind::Boolean,
-                    },
-                })
-                .collect();
+            let params = param_list(&info.params);
             let body = info.body.clone();
-            // Only a value-returning `proc` owns a return cell.
-            let cell = if info.ret.is_some() {
-                self.ret_cell_for(&info.name)
-            } else {
-                0
+            let saved = self.fn_context.take();
+            let (ret, cell) = match info.ret {
+                Some(Ty::Struct(id)) => {
+                    let layout = self.struct_of(id, &info.source, info.defined_at)?;
+                    (
+                        Some(Ty::Struct(id)),
+                        self.ret_base_for(&info.name, layout.size),
+                    )
+                }
+                Some(other) => (Some(other), self.ret_cell_for(&info.name)),
+                None => (None, 0),
             };
-            let saved = self.proc_context.take();
-            self.proc_context = Some(ProcContext {
+            self.fn_context = Some(FnContext {
                 name: info.name.clone(),
                 span: info.defined_at,
-                ret: info.ret,
+                ret,
                 cell,
             });
-            let statements = self.block_stmts(&body, &info.source, &info.params);
-            self.proc_context = saved;
-            let statements = statements?;
+            // The tail expression belongs to the body's block scope, so lower
+            // it before the bindings introduced by the body go away.
+            self.scopes.push(HashMap::new());
+            let built: Result<Vec<rasm::Stmt>> = (|| {
+                let mut statements = self.stmts(&body, &info.source, &info.params)?;
+                if let Some(tail) = &info.tail {
+                    match ret {
+                        Some(Ty::Struct(id)) => {
+                            let mut writes = self.struct_into(
+                                tail,
+                                Ty::Struct(id),
+                                cell,
+                                &info.source,
+                                &info.params,
+                            )?;
+                            let hoisted = std::mem::take(&mut self.pre);
+                            statements.extend(hoisted);
+                            statements.append(&mut writes);
+                            statements.push(mk_stmt("control_stop", vec![mk_str("this script")]));
+                        }
+                        Some(want) => {
+                            let value = self.expr(tail, &info.source, &info.params)?;
+                            expect(&value, want, "the returned value", &info.source)?;
+                            let hoisted = std::mem::take(&mut self.pre);
+                            statements.extend(hoisted);
+                            statements.push(cell_write(cell, value.expr));
+                            statements.push(mk_stmt("control_stop", vec![mk_str("this script")]));
+                        }
+                        None => {
+                            return Err(Error::new(
+                                info.source
+                                    .error(tail.span().pos, "a tail expression needs a return type")
+                                    .span(tail.span().len.max(1)),
+                            ));
+                        }
+                    }
+                }
+                Ok(statements)
+            })();
+            self.scopes.pop();
+            self.fn_context = saved;
+            let statements = built?;
             out.push(rasm::Item::Proc(rasm::ProcDecl {
                 name: info.name.clone(),
                 params,
                 warp: info.warp,
                 body: statements,
+                proccode: None,
                 pos: Pos::default(),
             }));
         }
@@ -2918,75 +2895,32 @@ impl<'a> Unit<'a> {
 
     // -- the running script's stack ---------------------------------------
 
-    /// Push one cell onto the running script's stack.
-    fn alloc_stack_cell(&mut self) -> usize {
-        self.depth += 1;
-        self.note_stack();
-        self.depth
-    }
-
-    /// Push `n` cells onto the running script's stack.
-    fn alloc_stack_cells(&mut self, n: usize) -> usize {
-        let base = self.depth + 1;
-        self.depth += n;
-        self.note_stack();
-        base
-    }
-
-    /// A cell for the body being lowered.
-    ///
-    /// In a script that is a *push* on the script's stack, and the block that
-    /// declared it pops it again. In a `proc` it is a cell of the target's
-    /// arena, because a procedure's frame is shared by every call of it — which
-    /// is what makes recursion work with a constant index.
+    /// A cell for the body being lowered. Every body cell is a VMS cell.
     fn alloc_body_cell(&mut self) -> usize {
-        if self.in_script {
-            self.alloc_stack_cell()
-        } else {
-            self.alloc_cell()
-        }
+        self.alloc_cell()
     }
 
     fn alloc_body_cells(&mut self, n: usize) -> usize {
-        if self.in_script {
-            self.alloc_stack_cells(n)
-        } else {
-            self.alloc_cells(n)
-        }
+        self.alloc_cells(n)
     }
 
     /// The arena a body's block-scoped cells live in.
     fn body_arena(&self) -> Arena {
-        if self.in_script {
-            Arena::Stack(self.script)
-        } else {
-            Arena::Vms
-        }
-    }
-
-    fn note_stack(&mut self) {
-        self.memory.note_stack(self.script, self.depth);
+        Arena::Vms
     }
 
     /// A fresh temporary cell, already holding `value`.
     ///
-    /// On a stack that is a push; in the arena it is a write. Either way it is
-    /// one block, and the caller gets the address to read and rewrite.
+    /// It is one block, and the caller gets the address to read and rewrite.
     fn temp_cell(&mut self, value: rasm::Expr) -> (Addr, rasm::Stmt) {
         let addr = Addr::cell(self.alloc_body_cell(), self.body_arena());
-        let init = match addr.stack_list() {
-            Some(list) => arena_push(&list, value),
-            None => addr.write(value),
-        };
+        let init = addr.write(value);
         (addr, init)
     }
 
     /// The statement that gives a freshly allocated body cell its value.
     fn init_cell(&self, addr: &Addr, value: rasm::Expr) -> rasm::Stmt {
-        match addr.stack_list() {
-            Some(list) => arena_push(&list, value),
-            None => addr.write(value),
-        }
+        addr.write(value)
     }
 
     // -- structs ----------------------------------------------------------
@@ -3078,8 +3012,8 @@ impl<'a> Unit<'a> {
 
     /// Write a struct declaration's starting values into its frame.
     ///
-    /// A declaration starts life from literals, exactly as a `var` does, so the
-    /// values can live in the arena list itself and cost no script.
+    /// A struct declaration starts life from literals, so its values can live
+    /// in the arena list itself and cost no script.
     fn init_struct(
         &mut self,
         base: usize,
@@ -3088,7 +3022,7 @@ impl<'a> Unit<'a> {
         source: &Source,
         span: Span,
     ) -> Result<()> {
-        let ast::Initializer::Fields(fields) = init else {
+        let ast::Initializer::Fields(_, fields) = init else {
             return Err(Error::new(
                 source
                     .error(
@@ -3207,12 +3141,7 @@ impl<'a> Unit<'a> {
         let arena = self.body_arena();
         let base = self.alloc_body_cells(layout.size);
         let mut out = Vec::new();
-        if let Arena::Stack(_) = arena {
-            // A stack frame is pushed, then written field by field.
-            for _ in 0..layout.size {
-                out.push(arena_push(&arena.list(), mk_str("")));
-            }
-        }
+        let _ = arena;
         for field in &layout.fields {
             let Some((_, value)) = fields.iter().find(|(name, _)| name.name == field.name) else {
                 return Err(Error::new(
@@ -3224,33 +3153,10 @@ impl<'a> Unit<'a> {
                         .span(span.len.max(1)),
                 ));
             };
-            if let Ty::Struct(id) = field.ty {
-                let nested = self.struct_of(id, source, span)?;
-                let Expr::Struct {
-                    fields: nested_fields,
-                    ..
-                } = value
-                else {
-                    return Err(Error::new(
-                        source
-                            .error(
-                                value.span().pos,
-                                format!("`{}` needs a struct literal", field.name),
-                            )
-                            .span(value.span().len.max(1)),
-                    ));
-                };
-                let nested_arena = self.body_arena();
-                let (nested_base, nested_stmts) =
-                    self.build_struct(&nested, nested_fields, source, params, value.span())?;
-                out.extend(nested_stmts);
-                // Move the nested frame into this one, field by field.
-                for sub in &nested.fields {
-                    out.push(
-                        Addr::cell(base + field.offset + sub.offset, arena)
-                            .write(Addr::cell(nested_base + sub.offset, nested_arena).read()),
-                    );
-                }
+            if matches!(field.ty, Ty::Struct(_)) {
+                let writes =
+                    self.struct_into(value, field.ty, base + field.offset, source, params)?;
+                out.extend(writes);
                 continue;
             }
             let value = self.expr(value, source, params)?;
@@ -3278,7 +3184,153 @@ impl<'a> Unit<'a> {
         self.pre = saved;
         Ok((base, out))
     }
-    /// The cell that holds `proc`'s return value, allocated on first use.
+    /// The struct type an expression produces by calling an `fn`, if any.
+    fn struct_return_of(&self, expr: &Expr) -> Option<Ty> {
+        let Expr::Call(call) = expr else {
+            return None;
+        };
+        if !call.callee.is_single() {
+            return None;
+        }
+        self.funcs
+            .get(&call.callee.last().name)
+            .and_then(|info| info.ret)
+    }
+
+    /// Write a struct value into an existing frame at `base`.
+    fn struct_into(
+        &mut self,
+        value: &Expr,
+        want: Ty,
+        base: usize,
+        source: &Rc<Source>,
+        params: &[(String, Scalar)],
+    ) -> Result<Vec<rasm::Stmt>> {
+        let Ty::Struct(id) = want else {
+            unreachable!("struct_into is only called for a struct type");
+        };
+        let layout = self.struct_of(id, source, value.span())?;
+        match value {
+            Expr::Struct {
+                name,
+                fields,
+                span,
+            } => {
+                if name.name != layout.name {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                name.span.pos,
+                                format!(
+                                    "expected a `{}`, found a `{}`",
+                                    layout.name, name.name
+                                ),
+                            )
+                            .span(name.span.len.max(1)),
+                    ));
+                }
+                let (temp, mut writes) =
+                    self.build_struct(&layout, fields, source, params, *span)?;
+                writes.extend(self.copy_cells(temp, base, layout.size));
+                Ok(writes)
+            }
+            Expr::Name(_) | Expr::Field { .. } => {
+                let moved = self.block_local_cell(value);
+                let (addr, ty) = self.place(value, source)?;
+                if ty != want {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                value.span().pos,
+                                format!(
+                                    "expected a `{}`, found `{}`",
+                                    layout.name,
+                                    ty.name()
+                                ),
+                            )
+                            .span(value.span().len.max(1)),
+                    ));
+                }
+                let writes = self.copy_cells(addr.index(), base, layout.size);
+                if let Some(cell) = moved {
+                    self.moved.insert(cell);
+                }
+                Ok(writes)
+            }
+            Expr::Call(call) if call.callee.is_single() => {
+                let name = call.callee.last().name.clone();
+                let Some(info) = self.funcs.get(&name).cloned() else {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                value.span().pos,
+                                format!("expected a `{}` value", layout.name),
+                            )
+                            .span(value.span().len.max(1))
+                            .note("a struct is a place: write a struct literal, name a place of that type, or call an `fn` that returns it"),
+                    ));
+                };
+                if info.ret != Some(want) {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                value.span().pos,
+                                format!(
+                                    "expected a `{}`, but `{name}` returns `{}`",
+                                    layout.name,
+                                    info.ret.map(Ty::name).unwrap_or("nothing")
+                                ),
+                            )
+                            .span(value.span().len.max(1)),
+                    ));
+                }
+                let mut stmts = self.fn_call_value(
+                    &name,
+                    &info,
+                    &call.args,
+                    call.span,
+                    source,
+                    params,
+                )?;
+                let from = self.ret_base_for(&name, layout.size);
+                stmts.extend(self.copy_cells(from, base, layout.size));
+                Ok(stmts)
+            }
+            _ => Err(Error::new(
+                source
+                    .error(
+                        value.span().pos,
+                        format!("expected a `{}` value", layout.name),
+                    )
+                    .span(value.span().len.max(1))
+                    .note("a struct is a place: write a struct literal, name a place of that type, or call an `fn` that returns it"),
+            )),
+        }
+    }
+
+    /// The cell of a direct block-local name, if that is what `expr` is.
+    ///
+    /// A field path is never moved out of: copying one field leaves the
+    /// aggregate usable. Only a whole block-local binding moves.
+    fn block_local_cell(&self, expr: &Expr) -> Option<usize> {
+        let Expr::Name(path) = expr else {
+            return None;
+        };
+        if !path.is_single() {
+            return None;
+        }
+        let name = &path.last().name;
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name))
+            .map(|local| {
+                let Addr::Cell { cell, .. } = local.addr;
+                cell
+            })
+    }
+
+    /// The cell that holds a function's return value, allocated on first use.
     fn ret_cell_for(&mut self, name: &str) -> usize {
         if let Some(cell) = self.ret_cells.get(name) {
             return *cell;
@@ -3286,6 +3338,24 @@ impl<'a> Unit<'a> {
         let cell = self.alloc_cell();
         self.ret_cells.insert(name.to_string(), cell);
         cell
+    }
+
+    /// The base of a struct-returning `fn`'s return frame.
+    fn ret_base_for(&mut self, name: &str, size: usize) -> usize {
+        if let Some(base) = self.ret_cells.get(name) {
+            return *base;
+        }
+        let base = self.alloc_cells(size);
+        self.ret_cells.insert(name.to_string(), base);
+        base
+    }
+
+    /// Copy `count` consecutive VMS cells, field by field.
+    fn copy_cells(&self, from: usize, to: usize, count: usize) -> Vec<rasm::Stmt> {
+        let arena = self.body_arena();
+        (0..count)
+            .map(|idle| Addr::cell(to + idle, arena).write(Addr::cell(from + idle, arena).read()))
+            .collect()
     }
 
     fn lookup_scope(&self, name: &str) -> Option<Local> {
@@ -3304,10 +3374,9 @@ impl<'a> Unit<'a> {
 
     /// A statement list that is a block: its `let`s die with the block.
     ///
-    /// On a script's stack that is literal: the cells the block pushed are
-    /// popped again when it ends, so the list grows and shrinks with the scopes
-    /// that use it. Inside a `proc` the cells are arena cells, which outlive the
-    /// block on purpose — a procedure's frame is one that every call shares.
+    /// The cells are arena cells, which outlive the block on purpose — a
+    /// function's frame is one that every call shares, and a script's `let`
+    /// reuses the same cell on its next run.
     fn block_stmts(
         &mut self,
         stmts: &[Stmt],
@@ -3315,18 +3384,7 @@ impl<'a> Unit<'a> {
         params: &[(String, Scalar)],
     ) -> Result<Vec<rasm::Stmt>> {
         self.scopes.push(HashMap::new());
-        let depth = self.depth;
-        let mut result = self.stmts(stmts, source, params);
-        if self.in_script && self.depth > depth {
-            if let Ok(body) = &mut result {
-                let list = Arena::Stack(self.script).list();
-                // Pop from the top down, which is the order they were pushed in.
-                for cell in ((depth + 1)..=self.depth).rev() {
-                    body.push(arena_pop(cell, &list));
-                }
-            }
-        }
-        self.depth = depth;
+        let result = self.stmts(stmts, source, params);
         self.scopes.pop();
         result
     }
@@ -3361,26 +3419,26 @@ impl<'a> Unit<'a> {
                 source
                     .error(span.pos, format!("`{name}` is a value, not a call"))
                     .span(span.len.max(1))
-                    .note("the target's own `let`, `var` and `const` come before a bare standard-library name; rename one of the two"),
+                    .note("the target's own `let` and `const` come before a bare standard-library name; rename one of the two"),
             ));
         }
         Ok(())
     }
 
-    /// A `let` inside a recursive `proc` has one cell, not one per call.
+    /// A `let` inside a recursive `fn` has one cell, not one per call.
     ///
     /// A `_vms` cell belongs to a declaration site, so every level of the
     /// recursion would share it. Refuse rather than emit a project that reads
     /// the wrong value.
     fn reject_recursive_let(&self, span: Span, source: &Source) -> Result<()> {
-        let Some(context) = &self.proc_context else {
+        let Some(context) = &self.fn_context else {
             return Ok(());
         };
         let Some(chain) = self.recursion.get(&context.name) else {
             return Ok(());
         };
         // A `let` the macro expander wrote is not in the caller's file, so point
-        // at the `proc` the user did write.
+        // at the `fn` the user did write.
         let at = if self.in_macro { context.span } else { span };
         Err(Error::new(
             source
@@ -3394,7 +3452,7 @@ impl<'a> Unit<'a> {
                 .span(at.len.max(1))
                 .note(format!("the cycle is {}", chain.join(" → ")))
                 .note("a `_vms` cell is one cell shared by every call, not a stack frame")
-                .note("pass the value as a parameter, keep it in a `var`, or write the recursion without block-local storage"),
+                .note("pass the value as a parameter, keep it in a top-level `let`, or write the recursion without block-local storage"),
         ))
     }
 
@@ -3426,7 +3484,7 @@ impl<'a> Unit<'a> {
     // -- scripts ----------------------------------------------------------
 
     fn script(&mut self, script: &ast::ScriptDecl, source: &Rc<Source>) -> Result<rasm::Stmt> {
-        let opcode = match stdlib::BINDINGS
+        let mut opcode = match stdlib::BINDINGS
             .iter()
             .find(|row| matches!(row.binding, Binding::Hat(name) if name == script.hat.name.name))
         {
@@ -3450,16 +3508,15 @@ impl<'a> Unit<'a> {
             }
         };
         let spec = catalog::block(opcode).expect("bound hats are catalog blocks");
-        let args = self.arguments(spec, &script.hat.args, source, &[])?;
+        let mut args = self.arguments(spec, &script.hat.args, source, &[])?;
+        if opcode == "event_whenflagclicked" {
+            if let Some(boot) = &self.globals.boot_broadcast {
+                opcode = "event_whenbroadcastreceived";
+                args = vec![mk_str(boot.clone())];
+            }
+        }
         let mut hoisted = std::mem::take(&mut self.pre);
         let body = self.block_stmts(&script.body, source, &[])?;
-        // The script's prologue empties its stack, so a run that was stopped
-        // mid-block cannot leave the next one out of step.
-        if self.memory.stacks.get(self.script).copied().unwrap_or(0) > 0 {
-            // A stack list exists only for a script that pushes something onto
-            // it, and only that script has to empty it.
-            hoisted.push(arena_clear(&Arena::Stack(self.script).list()));
-        }
         hoisted.extend(body);
         Ok(mk_block(opcode, args, hoisted))
     }
@@ -3484,7 +3541,7 @@ impl<'a> Unit<'a> {
                         source
                             .error(
                                 next.span().pos,
-                                "this statement is unreachable: `return` already stopped the `proc`",
+                                "this statement is unreachable: `return` already stopped the `fn`",
                             )
                             .span(next.span().len.max(1))
                             .note("`return` is a `control_stop` block, and nothing attaches below one")
@@ -3499,7 +3556,7 @@ impl<'a> Unit<'a> {
 
     /// Lower one statement, with any returning call it hoisted above it.
     ///
-    /// A `proc` call in expression position lowers to statements, so while an
+    /// An `fn` call in expression position lowers to statements, so while an
     /// expression is lowered those statements collect in [`Unit::pre`]; this
     /// wrapper splices them in front of the statement that needed them, which is
     /// what keeps evaluation order left to right.
@@ -3560,6 +3617,66 @@ impl<'a> Unit<'a> {
                         Addr::cell(base, self.body_arena()),
                         Ty::Struct(id),
                     );
+                    self.moved.remove(&base);
+                    return Ok(writes);
+                }
+                let inferred = match decl.ty {
+                    Some(ty) => Some(ty),
+                    None => {
+                        if let Some(ty) = self.struct_return_of(&decl.value) {
+                            Some(ty)
+                        } else {
+                            match &decl.value {
+                                Expr::Name(path) if path.is_single() => {
+                                    let name = &path.last().name;
+                                    if let Some((_, kind)) =
+                                        params.iter().find(|(param, _)| param == name)
+                                    {
+                                        Some(Ty::from(*kind))
+                                    } else {
+                                        match self.place(&decl.value, source) {
+                                            Ok((_, ty)) if matches!(ty, Ty::Struct(_)) => Some(ty),
+                                            _ => None,
+                                        }
+                                    }
+                                }
+                                Expr::Field { .. } => match self.place(&decl.value, source) {
+                                    Ok((_, ty)) if matches!(ty, Ty::Struct(_)) => Some(ty),
+                                    _ => None,
+                                },
+                                _ => None,
+                            }
+                        }
+                    }
+                };
+                if let Some(Ty::Struct(id)) = inferred {
+                    let layout = self.struct_of(id, source, decl.name.span)?;
+                    if let Some(want) = decl.ty {
+                        if want != Ty::Struct(id) {
+                            return Err(Error::new(
+                                source
+                                    .error(
+                                        decl.name.span.pos,
+                                        format!(
+                                            "`{}` is declared `{}`, but the value is a `{}`",
+                                            decl.name.name,
+                                            want.name(),
+                                            layout.name
+                                        ),
+                                    )
+                                    .span(decl.name.span.len.max(1)),
+                            ));
+                        }
+                    }
+                    let base = self.alloc_body_cells(layout.size);
+                    let writes =
+                        self.struct_into(&decl.value, Ty::Struct(id), base, source, params)?;
+                    self.bind(
+                        &decl.name.name,
+                        Addr::cell(base, Arena::Vms),
+                        Ty::Struct(id),
+                    );
+                    self.moved.remove(&base);
                     return Ok(writes);
                 }
                 let value = self.expr(&decl.value, source, params)?;
@@ -3582,7 +3699,7 @@ impl<'a> Unit<'a> {
                                 ),
                             )
                             .span(decl.name.span.len.max(1))
-                            .note("a struct is a place; declare it with `var`, or build it here"),
+                            .note("a struct is a place; declare it with `let`, or build it here"),
                     ));
                 }
                 let addr = Addr::cell(self.alloc_body_cell(), self.body_arena());
@@ -3609,28 +3726,42 @@ impl<'a> Unit<'a> {
             }
             Stmt::Method(stmt) => self.method_stmt(stmt, source, params),
             Stmt::Return(ret) => {
-                let Some(context) = self.proc_context.clone() else {
+                let Some(context) = self.fn_context.clone() else {
                     return Err(Error::new(
                         source
-                            .error(
-                                ret.span.pos,
-                                "`return` is only allowed inside a `proc` body",
-                            )
+                            .error(ret.span.pos, "`return` is only allowed inside an `fn` body")
                             .span(ret.span.len.max(1))
                             .note("a script runs to its end; there is nothing to return from"),
                     ));
                 };
                 let Some(expr) = &ret.value else {
+                    if context.ret.is_some() {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    ret.span.pos,
+                                    "this `fn` returns a value, so `return` needs one",
+                                )
+                                .span(ret.span.len.max(1))
+                                .note("write `return value;`, or end the body with the value"),
+                        ));
+                    }
                     return Ok(vec![mk_stmt("control_stop", vec![mk_str("this script")])]);
                 };
                 let Some(want) = context.ret else {
                     return Err(Error::new(
                         source
-                            .error(ret.span.pos, "this `proc` does not return a value")
+                            .error(ret.span.pos, "this `fn` does not return a value")
                             .span(ret.span.len.max(1))
                             .note("declare it `-> ty`, or write a bare `return;`"),
                     ));
                 };
+                if let Ty::Struct(id) = want {
+                    let mut writes =
+                        self.struct_into(expr, Ty::Struct(id), context.cell, source, params)?;
+                    writes.push(mk_stmt("control_stop", vec![mk_str("this script")]));
+                    return Ok(writes);
+                }
                 let value = self.expr(expr, source, params)?;
                 expect(&value, want, "the returned value", source)?;
                 Ok(vec![
@@ -3643,10 +3774,15 @@ impl<'a> Unit<'a> {
                 let cond = self.expr(&if_stmt.cond, source, params)?;
                 expect(&cond, Ty::Bool, "an `if` condition", source)?;
                 let mut head = std::mem::take(&mut self.pre);
+                let before = self.moved.clone();
                 let then_branch = self.block_stmts(&if_stmt.then_branch, source, params)?;
+                let then_after = self.moved.clone();
                 match &if_stmt.else_branch {
                     Some(else_branch) => {
+                        self.moved = before.clone();
                         let else_body = self.block_stmts(else_branch, source, params)?;
+                        let else_after = self.moved.clone();
+                        self.moved = then_after.intersection(&else_after).copied().collect();
                         head.push(mk_block_else(
                             "control_if_else",
                             vec![cond.expr],
@@ -3654,13 +3790,16 @@ impl<'a> Unit<'a> {
                             else_body,
                         ));
                     }
-                    None => head.push(mk_block("control_if", vec![cond.expr], then_branch)),
+                    None => {
+                        self.moved = then_after.intersection(&before).copied().collect();
+                        head.push(mk_block("control_if", vec![cond.expr], then_branch));
+                    }
                 }
                 Ok(head)
             }
             Stmt::Loop(loop_stmt) => {
                 // A condition that needed statements of its own — a
-                // value-returning `proc` call, a map `get` — is evaluated by
+                // value-returning `fn` call, a map `get` — is evaluated by
                 // running them. They must run again for every test, or the loop
                 // would test the first answer forever, so the hoisted statements
                 // are repeated at the end of the body.
@@ -3688,7 +3827,9 @@ impl<'a> Unit<'a> {
                         ("control_forever", Vec::new(), std::mem::take(&mut self.pre))
                     }
                 };
+                let before = self.moved.clone();
                 let mut body = self.block_stmts(&loop_stmt.body, source, params)?;
+                self.moved = before;
                 body.extend(retest);
                 head.push(mk_block(opcode, args, body));
                 Ok(head)
@@ -3724,8 +3865,8 @@ impl<'a> Unit<'a> {
                                 decl.name.span.pos,
                                 format!("`{}` is declared inside a body", decl.name.name),
                             )
-                            .note("Scratch variables belong to a target: declare it beside the other `var`s")
-                            .note("a `var` statement is only allowed inside a macro, where it becomes a hygienic temporary")
+                            .note("Scratch variables belong to a target: declare a top-level `let` beside the other declarations")
+                            .note("a declaration inside a body is a block-scoped `let`")
                             .note(format!("a block-scoped value is a `let {} = …;`", decl.name.name)),
                     ));
                 }
@@ -3736,15 +3877,9 @@ impl<'a> Unit<'a> {
                 {
                     return Ok(Vec::new());
                 }
-                let mut info = var_info(decl, Storage::Vms)?;
+                let mut info = var_info(decl, Storage::Vms, source)?;
                 if info.is_list {
-                    if self.watches.contains(&info.name) {
-                        info.storage = if self.plan.kind == ast::TargetKind::Stage {
-                            Storage::ScratchGlobal
-                        } else {
-                            Storage::ScratchSprite
-                        };
-                    } else if self.mutations.contains(&info.name) {
+                    if self.mutations.contains(&info.name) {
                         info.dynamic = true;
                         info.cell = self.alloc_heap_complex(&info.items);
                     } else {
@@ -3755,13 +3890,20 @@ impl<'a> Unit<'a> {
                 }
                 // A macro's scalar temporary is one cell, exactly like a `let`,
                 // and the declaration writes its starting value into it.
-                let ast::Initializer::Value(literal) = &decl.init else {
+                let ast::Initializer::Value(expr) = &decl.init else {
                     return Err(Error::new(source.error(
                         decl.name.span.pos,
                         format!("`{}` needs one starting value", decl.name.name),
                     )));
                 };
-                if literal.ty() != decl.ty {
+                let Some(literal) = literal_of(expr) else {
+                    return Err(Error::new(source.error(
+                        decl.name.span.pos,
+                        format!("`{}` needs one starting value", decl.name.name),
+                    )));
+                };
+                let ty = info.ty;
+                if literal.ty() != ty {
                     return Err(Error::new(
                         source
                             .error(
@@ -3769,7 +3911,7 @@ impl<'a> Unit<'a> {
                                 format!(
                                     "`{}` is declared `{}`, but its value is `{}`",
                                     decl.name.name,
-                                    decl.ty.name(),
+                                    ty.name(),
                                     literal.ty().name()
                                 ),
                             )
@@ -3777,8 +3919,8 @@ impl<'a> Unit<'a> {
                     ));
                 }
                 let addr = Addr::cell(self.alloc_body_cell(), self.body_arena());
-                self.bind(&decl.name.name, addr.clone(), decl.ty);
-                Ok(vec![self.init_cell(&addr, literal_expr(literal))])
+                self.bind(&decl.name.name, addr.clone(), ty);
+                Ok(vec![self.init_cell(&addr, literal_expr(&literal))])
             }
         }
     }
@@ -3829,9 +3971,20 @@ impl<'a> Unit<'a> {
         } else {
             None
         };
+        let mut arm_states: Vec<HashSet<usize>> = Vec::new();
         let mut tail: Vec<rasm::Stmt> = match &fallback {
-            Some(arm) => self.block_stmts(&arm.body, source, params)?,
-            None => Vec::new(),
+            Some(arm) => {
+                let before = self.moved.clone();
+                let body = self.block_stmts(&arm.body, source, params)?;
+                let after = self.moved.clone();
+                self.moved = before;
+                arm_states.push(after);
+                body
+            }
+            None => {
+                arm_states.push(self.moved.clone());
+                Vec::new()
+            }
         };
         for arm in arms.into_iter().rev() {
             let Some(pattern) = arm.pattern.as_ref() else {
@@ -3856,13 +4009,21 @@ impl<'a> Unit<'a> {
                         .span(pattern.span().len),
                 ));
             }
+            let before = self.moved.clone();
             let body = self.block_stmts(&arm.body, source, params)?;
+            let after = self.moved.clone();
+            self.moved = before;
+            arm_states.push(after);
             let test = mk_call(
                 "operator_equals",
                 vec![compare.clone(), literal_expr(&value)],
             );
             tail = vec![mk_block_else("control_if_else", vec![test], body, tail)];
         }
+        self.moved = arm_states
+            .into_iter()
+            .reduce(|state, arm| state.intersection(&arm).copied().collect())
+            .unwrap_or_else(|| self.moved.clone());
         head.extend(tail);
         Ok(head)
     }
@@ -3926,26 +4087,20 @@ impl<'a> Unit<'a> {
             };
         }
 
-        // A procedure call.
+        // A call to one of the target's functions.
         if single {
             let name = call.callee.last().name.clone();
             self.reject_unsubstituted(&name, call.callee.span, source)?;
-            if let Some(info) = self.procs.get(&name).cloned() {
+            if let Some(info) = self.funcs.get(&name).cloned() {
                 if call.body.is_some() {
                     return Err(Error::new(source.error(
                         call.body_span.pos,
-                        format!("`{name}` is a procedure and takes no `{{ … }}` body"),
+                        format!("`{name}` is a function and takes no `{{ … }}` body"),
                     )));
                 }
-                return self.proc_call_value(&name, &info, &call.args, call.span, source, params);
+                return self.fn_call_value(&name, &info, &call.args, call.span, source, params);
             }
             self.reject_value_call(&name, call.callee.span, source)?;
-        }
-
-        if let Some((module, name)) = self.split_std(&call.callee) {
-            if module == CONSOLE_MODULE {
-                return self.console_call(&name, &call.args, call.span, source, params);
-            }
         }
 
         // A standard-library or body-taking block, qualified or by its unique
@@ -3958,7 +4113,9 @@ impl<'a> Unit<'a> {
                         format!("cannot find `{}`", call.callee.display()),
                     )
                     .span(call.callee.span.len)
-                    .note("a statement is a procedure call, a standard-library call, or an assignment"),
+                    .note(
+                        "a statement is a function call, a standard-library call, or an assignment",
+                    ),
             ));
         };
         let Some(opcode) = stdlib::opcode_for(&module, &name) else {
@@ -3975,6 +4132,9 @@ impl<'a> Unit<'a> {
         let binding = stdlib::binding(opcode).expect("bound opcodes have a binding");
         if let Some(why) = binding.forbidden() {
             return Err(forbidden_block(source, &call.callee, &module, &name, why));
+        }
+        if spec.stability == catalog::Stability::Extended {
+            return Err(extended_block(source, &call.callee, &module, &name));
         }
         let args = self.arguments(spec, &call.args, source, params)?;
         if binding.takes_body() {
@@ -4013,47 +4173,11 @@ impl<'a> Unit<'a> {
         Ok(vec![mk_stmt(opcode, args)])
     }
 
-    /// A `proc` call, lowered to one custom-block call statement.
-    /// `console::log(text)`, `console::clear()` and `console::count()`.
-    ///
-    /// The console is one Scratch list, `_console`, and each line is one item —
-    /// so a log costs exactly one `add`, and the developer decides when to show
-    /// the monitor. `log` takes any scalar and writes it as it would be printed,
-    /// which is what `f"{x}"` does.
-    fn console_call(
+    // An `fn` call statement; the caller ignores any result.
+    fn fn_call_value(
         &mut self,
         name: &str,
-        args: &[Expr],
-        span: Span,
-        source: &Rc<Source>,
-        params: &[(String, Scalar)],
-    ) -> Result<Vec<rasm::Stmt>> {
-        const WHAT: &str =
-            "the console is `console::log(x)`, `console::clear()` and `console::count()`";
-        match (name, args.len()) {
-            ("log", 1) => {
-                let value = self.expr(&args[0], source, params)?;
-                Ok(vec![arena_push(CONSOLE, value.expr)])
-            }
-            ("clear", 0) => Ok(vec![arena_clear(CONSOLE)]),
-            ("count", 0) => Err(Error::new(
-                source
-                    .error(span.pos, "`console::count` is not a statement")
-                    .note("use it where a value is expected"),
-            )),
-            _ => Err(Error::new(
-                source
-                    .error(span.pos, format!("there is no `console::{name}` here"))
-                    .span(span.len.max(1))
-                    .note(WHAT),
-            )),
-        }
-    }
-
-    fn proc_call_value(
-        &mut self,
-        name: &str,
-        info: &ProcInfo,
+        info: &FuncInfo,
         call_args: &[Expr],
         span: Span,
         source: &Rc<Source>,
@@ -4064,8 +4188,20 @@ impl<'a> Unit<'a> {
             .iter()
             .map(|(name, kind)| (name.clone(), Ty::from(*kind)))
             .collect();
+        self.call_value(name, &expected, call_args, span, source, params)
+    }
+
+    fn call_value(
+        &mut self,
+        name: &str,
+        expected: &[(String, Ty)],
+        call_args: &[Expr],
+        span: Span,
+        source: &Rc<Source>,
+        params: &[(String, Scalar)],
+    ) -> Result<Vec<rasm::Stmt>> {
         if call_args.len() != expected.len() {
-            return Err(arity_error(name, &expected, call_args, span, source));
+            return Err(arity_error(name, expected, call_args, span, source));
         }
         let mut args = Vec::new();
         for (index, arg) in call_args.iter().enumerate() {
@@ -4165,9 +4301,7 @@ impl<'a> Unit<'a> {
                         ),
                     )
                     .span(span.len.max(1))
-                    .note(
-                        "build it in a `let` or `var` declaration: `let p: Point = Point { … };`",
-                    ),
+                    .note("build it in a `let` declaration: `let p: Point = Point { … };`"),
             )),
             Expr::Unary { op, operand, span } => {
                 let operand = self.expr(operand, source, params)?;
@@ -4403,23 +4537,34 @@ impl<'a> Unit<'a> {
                     )),
                 };
             }
-            if let Some(info) = self.procs.get(&name).cloned() {
+            if let Some(info) = self.funcs.get(&name).cloned() {
                 let Some(ret) = info.ret else {
                     return Err(Error::new(
                         source
-                            .error(call.span.pos, format!("`{name}` is a procedure"))
+                            .error(
+                                call.span.pos,
+                                format!("`{name}` is an `fn` that returns no value"),
+                            )
                             .span(call.callee.span.len)
-                            .note("a `proc` runs at run time and cannot produce a value")
-                            .note("if this is a computation, write an `fn`")
-                            .note(format!(
-                                "if it returns a value, declare it `-> ty`, as in `proc {name}(…) -> num`"
-                            )),
+                            .note("call it as a statement when you need its effect"),
                     ));
                 };
+                if matches!(ret, Ty::Struct(_)) {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                call.span.pos,
+                                format!("`{name}` returns a `{}` place, not a value", ret.name()),
+                            )
+                            .span(call.callee.span.len)
+                            .note(format!("bind it with `let p: {} = {name}(…);`", ret.name()))
+                            .note("or return it from another `fn`"),
+                    ));
+                }
                 // The call runs first; its return value is copied into a fresh
-                // cell so a second call to the same `proc` cannot overwrite it.
+                // cell so a second call to the same function cannot overwrite it.
                 let stmts =
-                    self.proc_call_value(&name, &info, &call.args, call.span, source, params)?;
+                    self.fn_call_value(&name, &info, &call.args, call.span, source, params)?;
                 let ret_cell = self.ret_cell_for(&name);
                 let (temp, init) = self.temp_cell(cell_read(ret_cell));
                 let mut stmts = stmts;
@@ -4432,56 +4577,6 @@ impl<'a> Unit<'a> {
                 });
             }
             self.reject_value_call(&name, call.callee.span, source)?;
-        }
-
-        if let Some((module, name)) = self.split_std(&call.callee) {
-            if module == CONSOLE_MODULE {
-                return match (name.as_str(), call.args.len()) {
-                    ("count", 0) => Ok(Typed {
-                        expr: mk_call("data_lengthoflist", vec![mk_str(CONSOLE)]),
-                        ty: Ty::Num,
-                        span: call.span,
-                    }),
-                    ("log" | "clear", _) => Err(Error::new(
-                        source
-                            .error(
-                                call.span.pos,
-                                format!("`console::{name}` produces no value"),
-                            )
-                            .note("use it as a statement"),
-                    )),
-                    _ => Err(Error::new(
-                        source
-                            .error(call.span.pos, format!("there is no `console::{name}`"))
-                            .note("the console is `console::log(x)`, `console::clear()` and `console::count()`"),
-                    )),
-                };
-            }
-        }
-
-        if let Some((module, name)) = self.split_std(&call.callee) {
-            if module == CONSOLE_MODULE {
-                return match (name.as_str(), call.args.len()) {
-                    ("count", 0) => Ok(Typed {
-                        expr: mk_call("data_lengthoflist", vec![mk_str(CONSOLE)]),
-                        ty: Ty::Num,
-                        span: call.span,
-                    }),
-                    ("log" | "clear", _) => Err(Error::new(
-                        source
-                            .error(
-                                call.span.pos,
-                                format!("`console::{name}` produces no value"),
-                            )
-                            .note("use it as a statement"),
-                    )),
-                    _ => Err(Error::new(
-                        source
-                            .error(call.span.pos, format!("there is no `console::{name}`"))
-                            .note("the console is `console::log(x)`, `console::clear()` and `console::count()`"),
-                    )),
-                };
-            }
         }
 
         let Some((module, name)) = self.resolve_std(&call.callee, source)? else {
@@ -4501,6 +4596,9 @@ impl<'a> Unit<'a> {
         let binding = stdlib::binding(opcode).expect("bound opcodes have a binding");
         if let Some(why) = binding.forbidden() {
             return Err(forbidden_block(source, &call.callee, &module, &name, why));
+        }
+        if spec.stability == catalog::Stability::Extended {
+            return Err(extended_block(source, &call.callee, &module, &name));
         }
         if binding.takes_body() {
             return Err(Error::new(source.error(
@@ -4852,7 +4950,7 @@ impl<'a> Unit<'a> {
                 (_, Shape::Menu(id)) => self.menu_argument(id, arg.wire, expr, source, params)?,
                 (_, Shape::ParamName) => {
                     return Err(Error::new(
-                        source.error(expr.span().pos, "this block reads a procedure parameter"),
+                        source.error(expr.span().pos, "this block reads a function parameter"),
                     ))
                 }
                 (Wire::Field, _) => {
@@ -5194,26 +5292,21 @@ impl<'a> Unit<'a> {
 
     // -- helpers ----------------------------------------------------------
 
-    /// `motion::move_steps` → `("motion", "move_steps")`, with an optional
-    /// leading `std`.
+    /// `motion::move_steps` → `("motion", "move_steps")`. raven 1.0 requires
+    /// the explicit module prefix; there is no bare or `std::` spelling.
     fn split_std(&self, path: &ast::Path) -> Option<(String, String)> {
         let segments: Vec<&str> = path.segments.iter().map(|s| s.name.as_str()).collect();
         let (module, name) = match segments.as_slice() {
             [module, name] => (*module, *name),
-            ["std", module, name] => (*module, *name),
             _ => return None,
         };
-        if module == CONSOLE_MODULE {
-            return Some((module.to_string(), name.to_string()));
-        }
         if !stdlib::modules().contains(&module) {
             return None;
         }
         Some((module.to_string(), name.to_string()))
     }
 
-    /// Resolve a call's callee: a qualified `module::name`, or a bare name that
-    /// is unambiguous across the whole standard library.
+    /// Resolve a call's callee: an explicit `module::name`.
     fn resolve_std(&self, path: &ast::Path, source: &Source) -> Result<Option<(String, String)>> {
         if let Some(pair) = self.split_std(path) {
             return Ok(Some(pair));
@@ -5222,7 +5315,7 @@ impl<'a> Unit<'a> {
             return Ok(None);
         }
         let name = &path.last().name;
-        let modules: Vec<&'static str> = stdlib::BINDINGS
+        let mut modules: Vec<&'static str> = stdlib::BINDINGS
             .iter()
             .filter_map(|row| match row.binding {
                 Binding::Function {
@@ -5233,29 +5326,27 @@ impl<'a> Unit<'a> {
                 _ => None,
             })
             .collect();
-        match modules.as_slice() {
-            [] => Ok(None),
-            [module] => Ok(Some(((*module).to_string(), name.clone()))),
-            many => {
-                let mut spellings: Vec<String> = many
-                    .iter()
-                    .map(|module| format!("`{module}::{name}`"))
-                    .collect();
-                spellings.sort();
-                Err(Error::new(
-                    source
-                        .error(
-                            path.span.pos,
-                            format!(
-                                "`{name}` is ambiguous; the standard library has {}",
-                                spellings.join(" and ")
-                            ),
-                        )
-                        .span(path.span.len.max(1))
-                        .note("write the module: the qualified form is the one that always works"),
-                ))
-            }
+        modules.sort();
+        modules.dedup();
+        if modules.is_empty() {
+            return Ok(None);
         }
+        let spellings: Vec<String> = modules
+            .iter()
+            .map(|module| format!("`{module}::{name}`"))
+            .collect();
+        Err(Error::new(
+            source
+                .error(
+                    path.span.pos,
+                    format!(
+                        "`{name}` is a standard-library block, so it needs its module: {}",
+                        spellings.join(" or ")
+                    ),
+                )
+                .span(path.span.len.max(1))
+                .note("raven 1.0 keeps one spelling for every standard-library call"),
+        ))
     }
 
     fn path_name(&self, expr: &Expr, what: &str, source: &Source) -> Result<String> {
@@ -5283,7 +5374,7 @@ impl<'a> Unit<'a> {
                     source
                         .error(span.pos, format!("there is no variable called `{name}`"))
                         .span(span.len)
-                        .note("declare it with `var name: num = 0;`"),
+                        .note("declare it with `let name: num = 0;`"),
                 )
             })
     }
@@ -5307,6 +5398,21 @@ impl<'a> Unit<'a> {
             Expr::Name(path) if path.is_single() => {
                 let name = &path.last().name;
                 if let Some(binding) = self.lookup_scope(name) {
+                    let Addr::Cell { cell, .. } = binding.addr;
+                    if self.moved.contains(&cell) {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    path.span.pos,
+                                    format!("`{name}` is used after it was moved"),
+                                )
+                                .span(path.span.len.max(1))
+                                .note(
+                                    "a block-local struct has one owner: `let b: T = a;` moves `a`",
+                                )
+                                .note("build a new value with `let` before using the name again"),
+                        ));
+                    }
                     return Ok((binding.addr, binding.ty));
                 }
                 if let Some((addr, ty)) = self.globals.scalar_addr(name) {
@@ -5346,17 +5452,7 @@ impl<'a> Unit<'a> {
                     }
                     return Err(error);
                 };
-                let Some(field_addr) = addr.offset(field.offset) else {
-                    // A field offset is a cell of an arena, and a Scratch
-                    // variable is one cell with no fields, so this cannot be
-                    // reached: `struct_of` above already refused a scalar.
-                    return Err(Error::new(
-                        source
-                            .error(span.pos, "a struct field needs a cell of an arena")
-                            .span(span.len.max(1))
-                            .note("this is a bug in raven"),
-                    ));
-                };
+                let field_addr = addr.offset(field.offset);
                 Ok((field_addr, field.ty))
             }
             _ => Err(Error::new(
@@ -5393,38 +5489,6 @@ impl<'a> Unit<'a> {
             }
         }
         self.place(&expr, source)
-    }
-
-    /// Whether `name` has a `watch`, and therefore a visible monitor.
-    fn watched(&self, name: &str) -> bool {
-        self.watches.contains(name) || self.globals.watches.contains(name)
-    }
-
-    /// Whether `name`'s storage is Scratch's own.
-    ///
-    /// A Scratch-storage name is already the variable a `watch` would otherwise
-    /// mirror, so a write to it must not also set a mirror to itself.
-    fn is_scratch(&self, name: &str) -> bool {
-        self.locals
-            .iter()
-            .any(|v| v.name == name && v.storage.is_scratch())
-            || self
-                .globals
-                .var(name)
-                .is_some_and(|v| v.storage.is_scratch())
-    }
-
-    /// The mirror a `watch` asked for, when the cell a write went to needs one.
-    fn watch_write(&self, name: &str, value: &rasm::Expr) -> Option<rasm::Stmt> {
-        if self.is_scratch(name) {
-            return None;
-        }
-        self.watched(name).then(|| {
-            mk_stmt(
-                "data_setvariableto",
-                vec![mk_str(name.to_string()), value.clone()],
-            )
-        })
     }
 
     /// The item an assignment to `name[index]` names: the index, bound once
@@ -5470,7 +5534,7 @@ impl<'a> Unit<'a> {
                 source
                     .error(span.pos, format!("there is no list called `{name}`"))
                     .span(span.len)
-                    .note("declare it with `var name: list<num> = [];`"),
+                    .note("declare it with `let name: list<num> = [];`"),
             ));
         };
         if !var.is_list {
@@ -5643,14 +5707,12 @@ impl<'a> Unit<'a> {
                         return Err(no_value_for(source, target.span, &name, binding.ty));
                     }
                     expect(&value, binding.ty, &format!("`{name}`"), source)?;
-                    let mut out = vec![binding.addr.write(value.expr.clone())];
-                    out.extend(self.watch_write(&name, &binding.addr.read()));
+                    let out = vec![binding.addr.write(value.expr.clone())];
                     return Ok(out);
                 }
                 if let Some((addr, ty)) = self.globals.scalar_addr(&name) {
                     expect(&value, ty, &format!("`{name}`"), source)?;
-                    let mut out = vec![addr.write(value.expr.clone())];
-                    out.extend(self.watch_write(&name, &addr.read()));
+                    let out = vec![addr.write(value.expr.clone())];
                     return Ok(out);
                 }
                 let expected = self.variable_ty(&name, source, target.name.span)?;
@@ -5723,8 +5785,7 @@ impl<'a> Unit<'a> {
                 };
                 expect(&placeholder, Ty::Num, &format!("`{name}`"), source)?;
                 let combined = mk_call(opcode, vec![addr.read(), rhs]);
-                let mut out = vec![addr.write(combined)];
-                out.extend(self.watch_write(&name, &addr.read()));
+                let out = vec![addr.write(combined)];
                 Ok(out)
             }
             _ => {
@@ -5736,8 +5797,7 @@ impl<'a> Unit<'a> {
                 };
                 expect(&placeholder, Ty::Num, &format!("`{name}`"), source)?;
                 let combined = mk_call(opcode, vec![addr.read(), rhs]);
-                let mut out = vec![addr.write(combined)];
-                out.extend(self.watch_write(&name, &addr.read()));
+                let out = vec![addr.write(combined)];
                 Ok(out)
             }
         }
@@ -6011,7 +6071,7 @@ impl<'a> Unit<'a> {
             source
                 .error(span.pos, format!("there is no variable called `{name}`"))
                 .span(span.len)
-                .note("declare it with `var name: num = 0;`"),
+                .note("declare it with `let name: num = 0;`"),
         ))
     }
 
@@ -6030,7 +6090,7 @@ impl<'a> Unit<'a> {
             source
                 .error(span.pos, format!("there is no list called `{name}`"))
                 .span(span.len)
-                .note("declare it with `var name: list<num> = [];`"),
+                .note("declare it with `let name: list<num> = [];`"),
         ))
     }
 
@@ -6279,7 +6339,7 @@ impl<'a> Unit<'a> {
     }
 
     /// Lower an expanded macro body: one nested expansion deeper, and inside a
-    /// macro, so a `var` statement and a `$name` target are allowed.
+    /// macro, so internal temporaries and `$name` targets are allowed.
     fn lower_macro_stmts(
         &mut self,
         stmts: &[Stmt],
@@ -6593,7 +6653,7 @@ fn subst_lvalue(
     }
 }
 
-/// The `proc` calls named inside an assignment target.
+/// The `fn` calls named inside an assignment target.
 fn collect_lvalue_calls(target: &ast::LValue, out: &mut Vec<String>) {
     for accessor in &target.path {
         if let ast::Accessor::Index(index) = accessor {
@@ -6679,85 +6739,7 @@ fn coerce_arg(kind: &ast::MacroParamKind, arg: &MacroArg) -> MacroArg {
     }
 }
 
-/// Turn a plain reference to an `fn` parameter into a macro parameter.
-fn paramify(expr: &Expr, params: &[String]) -> Expr {
-    match expr {
-        Expr::Name(path) if path.is_single() && params.contains(&path.last().name) => {
-            Expr::Param(path.last().clone())
-        }
-        Expr::Name(_) | Expr::Number { .. } | Expr::Str { .. } | Expr::Bool { .. } => expr.clone(),
-        Expr::Call(call) => Expr::Call(ast::CallExpr {
-            callee: call.callee.clone(),
-            args: call.args.iter().map(|arg| paramify(arg, params)).collect(),
-            span: call.span,
-        }),
-        Expr::Index { list, index, span } => Expr::Index {
-            list: Box::new(paramify(list, params)),
-            index: Box::new(paramify(index, params)),
-            span: *span,
-        },
-        Expr::Unary { op, operand, span } => Expr::Unary {
-            op: *op,
-            operand: Box::new(paramify(operand, params)),
-            span: *span,
-        },
-        Expr::Binary { op, lhs, rhs, span } => Expr::Binary {
-            op: *op,
-            lhs: Box::new(paramify(lhs, params)),
-            rhs: Box::new(paramify(rhs, params)),
-            span: *span,
-        },
-        Expr::Interpolated { parts, span } => Expr::Interpolated {
-            parts: parts
-                .iter()
-                .map(|part| match part {
-                    ast::InterpPart::Text(text) => ast::InterpPart::Text(text.clone()),
-                    ast::InterpPart::Hole(expr) => ast::InterpPart::Hole(paramify(expr, params)),
-                })
-                .collect(),
-            span: *span,
-        },
-        Expr::Macro(call) => Expr::Macro(ast::MacroCall {
-            name: call.name.clone(),
-            args: call
-                .args
-                .iter()
-                .map(|arg| match arg {
-                    MacroArg::Expr(expr) => MacroArg::Expr(paramify(expr, params)),
-                    other => other.clone(),
-                })
-                .collect(),
-            span: call.span,
-        }),
-        Expr::Param(_) => expr.clone(),
-        Expr::Field { base, name, span } => Expr::Field {
-            base: Box::new(paramify(base, params)),
-            name: name.clone(),
-            span: *span,
-        },
-        Expr::Method {
-            receiver,
-            name,
-            args,
-            span,
-        } => Expr::Method {
-            receiver: Box::new(paramify(receiver, params)),
-            name: name.clone(),
-            args: args.iter().map(|arg| paramify(arg, params)).collect(),
-            span: *span,
-        },
-        Expr::Struct { name, fields, span } => Expr::Struct {
-            name: name.clone(),
-            fields: fields
-                .iter()
-                .map(|(field, value)| (field.clone(), paramify(value, params)))
-                .collect(),
-            span: *span,
-        },
-    }
-}
-
-/// Every procedure name a statement block mentions in call position.
+/// Every function name a statement block mentions in call position.
 fn collect_calls_block(stmts: &[Stmt], out: &mut Vec<String>) {
     for stmt in stmts {
         match stmt {
@@ -7038,6 +7020,20 @@ fn forbidden_block(
             .span(path.span.len.max(1))
             .note(why.to_string())
             .note("raw Scratch variables and lists are the layer raven compiles *to*, not the layer a program writes"),
+    )
+}
+
+/// A standard-library block only an extended Scratch runtime provides.
+fn extended_block(source: &Source, path: &ast::Path, module: &str, name: &str) -> Error {
+    Error::new(
+        source
+            .error(
+                path.span.pos,
+                format!("`{module}::{name}` is not a block of vanilla Scratch 3"),
+            )
+            .span(path.span.len.max(1))
+            .note("raven targets vanilla Scratch 3 only")
+            .note("TurboWarp and every other extended Scratch runtime are out of scope"),
     )
 }
 

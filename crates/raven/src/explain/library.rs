@@ -90,9 +90,10 @@ pub fn std_section() -> String {
          #   `{ … }` block after it, and only makes sense as a statement.\n\
          # * A hat is not called: it is declared as `on <name>(args) { … }`, with the\n\
          #   `event_` prefix dropped from the opcode.\n\
-         # * `std::pen` and the other extension modules are intrinsic: they need no\n\
-         #   `use`, and using one warns (and is refused under `--strict`) because\n\
-         #   vanilla Scratch does not have the block.\n\
+         # * The standard-library modules (motion, looks, sensing, …) and the\n\
+         #   official Pen and Music extension modules are intrinsic: they need no\n\
+         #   `use`, and every call is qualified with its module, for example\n\
+         #   `motion::move_steps(10)`. TurboWarp-only blocks are refused.\n\
          # * There is no `std::` name that is not on the `stdlib` page.\n\
          #\n\
          # # The modules\n\

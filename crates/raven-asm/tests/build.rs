@@ -239,6 +239,104 @@ fn custom_block_mutations_share_a_proccode() {
 }
 
 #[test]
+fn target_state_and_custom_proccode_reach_project_json() {
+    let project = TempProject::new("state");
+    project
+        .write(
+            "raven-asm.toml",
+            "[project]\nname = \"p\"\n\n[targets]\nstage = \"src/stage.rasm\"\nsprites = [\"src/s.rasm\"]\n",
+        )
+        .write(
+            "src/stage.rasm",
+            r#"stage {
+    costume "b" = "assets/a.svg";
+    state {
+        tempo = 140;
+        videoTransparency = 25;
+        videoState = "on";
+        textToSpeechLanguage = null;
+        volume = 80;
+        currentCostume = 0;
+    }
+}
+"#,
+        )
+        .write("assets/a.svg", "<svg width=\"10\" height=\"10\"></svg>")
+        .write(
+            "src/s.rasm",
+            r#"sprite "S" {
+    costume "c" = "assets/a.svg";
+    state {
+        x = -50;
+        y = 12.5;
+        visible = false;
+        size = 75;
+        direction = 45;
+        draggable = true;
+        rotationStyle = "left-right";
+        volume = 60;
+        currentCostume = 0;
+    }
+
+    proc walk(count: num, steps: num) proccode "walk %n for %n steps" {
+        motion_movesteps(argument_reporter_string_number("steps"));
+    }
+
+    event_whenflagclicked {
+        walk(2, 10);
+    }
+}
+"#,
+        );
+
+    let out = project.build().expect("build");
+    let json = serde_json::to_value(&out.project).expect("serialize");
+    let stage = find_target(&json, "Stage");
+    assert_eq!(stage["tempo"], 140);
+    assert_eq!(stage["videoTransparency"], 25);
+    assert_eq!(stage["videoState"], "on");
+    assert!(stage["textToSpeechLanguage"].is_null());
+    assert_eq!(stage["volume"], 80.0);
+
+    let sprite = find_target(&json, "S");
+    assert_eq!(sprite["x"], -50.0);
+    assert_eq!(sprite["y"], 12.5);
+    assert_eq!(sprite["visible"], false);
+    assert_eq!(sprite["size"], 75.0);
+    assert_eq!(sprite["direction"], 45.0);
+    assert_eq!(sprite["draggable"], true);
+    assert_eq!(sprite["rotationStyle"], "left-right");
+    assert_eq!(sprite["volume"], 60.0);
+
+    let mut seen = 0;
+    for block in object(&sprite["blocks"]).values() {
+        if let Some(code) = block.pointer("/mutation/proccode").and_then(Value::as_str) {
+            assert_eq!(code, "walk %n for %n steps");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 2, "definition and call share the custom label");
+}
+
+#[test]
+fn state_rejects_unknown_keys_and_bad_types() {
+    let project = TempProject::new("bad-state");
+    project
+        .write(
+            "raven-asm.toml",
+            "[project]\nname = \"p\"\n\n[targets]\nstage = \"src/stage.rasm\"\n",
+        )
+        .write("assets/a.svg", "<svg width=\"10\" height=\"10\"></svg>")
+        .write(
+            "src/stage.rasm",
+            "stage {\n    costume \"b\" = \"assets/a.svg\";\n    state { x = 1; }\n}\n",
+        );
+    let err = expect_build_error(&project, "a stage has no sprite position");
+    let text = err.render();
+    assert!(text.contains("unknown state key `x`"), "{text}");
+}
+
+#[test]
 fn the_module_variant_of_the_scaffold_builds() {
     let project = TempProject::new("scaffold-module");
     scaffold::default_project_with_module("hello")
@@ -532,7 +630,7 @@ fn a_reporter_in_a_non_reporter_menu_is_rejected() {
 }
 
 // ---------------------------------------------------------------------------
-// `--strict`
+// Vanilla Scratch 3 only
 // ---------------------------------------------------------------------------
 
 fn extended_project(name: &str) -> TempProject {
@@ -565,30 +663,12 @@ fn extended_project(name: &str) -> TempProject {
     project
 }
 
-/// Without `--strict` an extended block builds and keeps its warning.
+/// An extended block is a hard error even with default options.
 #[test]
-fn extended_blocks_build_with_a_warning_by_default() {
+fn extended_blocks_are_rejected_by_default() {
     let project = extended_project("extended-default");
-    let out = project
-        .build()
-        .expect("extended blocks build unless `--strict` is passed");
-    assert!(
-        out.warnings.iter().any(|w| {
-            w.message.contains("vanilla Scratch does not have")
-                && w.notes.iter().any(|n| n.contains("control_while"))
-                && w.notes.iter().any(|n| n.contains("control_get_counter"))
-        }),
-        "the aggregate warning must survive: {:?}",
-        out.warnings
-    );
-}
-
-/// With `--strict` an extended block is a hard error naming the block and line.
-#[test]
-fn strict_rejects_extended_blocks() {
-    let project = extended_project("extended-strict");
-    let err = match project.build_with(compile::BuildOptions::strict()) {
-        Ok(_) => panic!("`--strict` must reject extended blocks"),
+    let err = match project.build() {
+        Ok(_) => panic!("extended blocks must be rejected"),
         Err(e) => e,
     };
     let rendered = err.render();
@@ -597,7 +677,26 @@ fn strict_rejects_extended_blocks() {
         rendered.contains("vanilla Scratch does not have"),
         "{rendered}"
     );
-    assert!(rendered.contains("--strict"), "{rendered}");
+    assert!(
+        rendered.contains("vanilla Scratch 3 projects only"),
+        "{rendered}"
+    );
+}
+
+/// The error names the block and source line.
+#[test]
+fn strict_rejects_extended_blocks() {
+    let project = extended_project("extended-strict");
+    let err = match project.build_with(compile::BuildOptions::default()) {
+        Ok(_) => panic!("extended blocks must be rejected"),
+        Err(e) => e,
+    };
+    let rendered = err.render();
+    assert!(rendered.contains("control_while"), "{rendered}");
+    assert!(
+        rendered.contains("vanilla Scratch does not have"),
+        "{rendered}"
+    );
     assert!(
         rendered.contains("s.rasm:"),
         "the error must carry the source line: {rendered}"
@@ -631,8 +730,8 @@ fn strict_rejects_extended_reporters() {
 "#,
         );
 
-    let err = match project.build_with(compile::BuildOptions::strict()) {
-        Ok(_) => panic!("`--strict` must reject extended reporters"),
+    let err = match project.build() {
+        Ok(_) => panic!("extended reporters must be rejected"),
         Err(e) => e,
     };
     assert!(
@@ -761,6 +860,10 @@ sprites = ["src/sprite.rasm"]
         if block.opcode.starts_with("argument_reporter_") {
             continue;
         }
+        // Extended (TurboWarp-only) blocks are not part of vanilla Scratch 3.
+        if block.stability == catalog::Stability::Extended {
+            continue;
+        }
         match block.kind {
             catalog::BlockKind::Hat => {
                 sprite.push_str(&format!("    {}\n", call_text(block)));
@@ -802,6 +905,9 @@ sprites = ["src/sprite.rasm"]
     let ops = opcodes(sprite_json);
 
     for block in catalog::BLOCKS {
+        if block.stability == catalog::Stability::Extended {
+            continue;
+        }
         if block.opcode.starts_with("argument_reporter_") {
             assert!(
                 ops.iter().any(|o| o == block.opcode),

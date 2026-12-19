@@ -190,7 +190,7 @@ impl Parser<'_> {
         }
         let mut items = Vec::new();
         while !matches!(self.peek(), Tok::Eof) {
-            items.push(self.item()?);
+            items.extend(self.item()?);
         }
         if items.is_empty() && uses.is_empty() {
             return Err(self.err(start, "this file is empty"));
@@ -244,7 +244,7 @@ impl Parser<'_> {
         Ok(UseDecl { path, names, span })
     }
 
-    fn item(&mut self) -> Result<Item> {
+    fn item(&mut self) -> Result<Vec<Item>> {
         let decorators = self.decorators()?;
         let public = self.eat_kw(Kw::Pub);
         if self.at_kw(Kw::Stage) || self.at_kw(Kw::Sprite) {
@@ -252,7 +252,7 @@ impl Parser<'_> {
                 return Err(self.err(self.span(), "`pub` does not apply to a target"));
             }
             self.reject_decorators(&decorators, "a target")?;
-            return Ok(Item::Target(self.target()?));
+            return Ok(vec![Item::Target(self.target()?)]);
         }
         if self.at_kw(Kw::Use) {
             return Err(self.err(
@@ -263,6 +263,15 @@ impl Parser<'_> {
         let span = self.span();
         let item = match self.peek().clone() {
             Tok::Kw(Kw::Var) => {
+                return Err(self
+                    .err(
+                        span,
+                        "`var` was removed from raven: a top-level declaration is `let`",
+                    )
+                    .note("write `let name: type = value;`, or `pub let` to share it with every target")
+                    .note("inside a block, `let name = value;` is scoped to that block"));
+            }
+            Tok::Kw(Kw::Let) => {
                 let mut decl = self.var_decl(public)?;
                 decl.decorators = decorators;
                 Item::Var(decl)
@@ -276,11 +285,13 @@ impl Parser<'_> {
                 Item::Struct(self.struct_decl(public)?)
             }
             Tok::Kw(Kw::Watch) => {
-                self.reject_decorators(&decorators, "a `watch`")?;
-                if public {
-                    return Err(self.err(span, "`pub` does not apply to a `watch`"));
-                }
-                Item::Watch(self.watch_decl()?)
+                return Err(self
+                    .err(
+                        span,
+                        "`watch` is not part of raven 1.0: raven programs own no Scratch variables",
+                    )
+                    .note("all raven state lives in the VMS (`_vms` and its heap), never in a Scratch variable or list")
+                    .note("remove the `watch`; use `raven expand` to inspect the generated VMS accesses"));
             }
             Tok::Kw(Kw::Broadcast) => {
                 self.reject_decorators(&decorators, "a broadcast")?;
@@ -294,18 +305,21 @@ impl Parser<'_> {
                 if public {
                     return Err(self.err(span, "`pub` does not apply to a costume"));
                 }
-                Item::Costume(self.costume_decl()?)
+                return self.costume_decl();
             }
             Tok::Kw(Kw::Sound) => {
                 self.reject_decorators(&decorators, "a sound")?;
                 if public {
                     return Err(self.err(span, "`pub` does not apply to a sound"));
                 }
-                Item::Sound(self.sound_decl()?)
+                return self.sound_decl();
             }
             Tok::Kw(Kw::Proc) => {
-                self.reject_decorators(&decorators, "a procedure")?;
-                Item::Proc(self.proc_decl(public)?)
+                return Err(self
+                    .err(span, "`proc` was removed from raven: use `fn`")
+                    .note("write `fn name(...) { ... }` for a function with no return value")
+                    .note("add `warp` before the body (`fn name(...) warp { ... }`) to run it without screen refreshes")
+                    .note("a function with a return value is `fn name(...) -> type { ... }`"));
             }
             Tok::Kw(Kw::Fn) => {
                 self.reject_decorators(&decorators, "a function")?;
@@ -336,45 +350,24 @@ impl Parser<'_> {
                 return Err(error);
             }
         };
-        Ok(item)
+        Ok(vec![item])
     }
 
-    /// `@scratch_global`, `@name(a, b)`: decorators on the line above a
-    /// declaration.
-    ///
-    /// One decorator per line, each an `@`, a name, and optional arguments. They
-    /// are parsed here, where every item passes, so a decorator on something that
-    /// cannot take one is refused rather than quietly dropped.
+    /// Decorators are deliberately not part of raven 1.0. They used to select
+    /// raw Scratch storage, which breaks the VMS isolation guarantee; refuse the
+    /// syntax outright instead of parsing and ignoring it.
     fn decorators(&mut self) -> Result<Vec<Decorator>> {
-        let mut out = Vec::new();
-        while self.at_punct(P::At) {
-            let start = self.bump().span;
-            let name = self.expect_ident("a decorator name")?;
-            let mut args = Vec::new();
-            let mut end = name.span;
-            if self.eat(P::LParen) {
-                if !self.at_punct(P::RParen) {
-                    loop {
-                        args.push(self.expr()?);
-                        if !self.eat(P::Comma) {
-                            break;
-                        }
-                    }
-                }
-                end = self.expect(P::RParen)?.span;
-            }
-            let len = if end.pos.line == start.pos.line {
-                end.pos.col.saturating_sub(start.pos.col) + end.len
-            } else {
-                1
-            };
-            out.push(Decorator {
-                name,
-                args,
-                span: Span::new(start.pos, len.max(1)),
-            });
+        if self.at_punct(P::At) {
+            let at = self.bump().span;
+            return Err(self
+                .err(
+                    at,
+                    "decorators are not part of raven 1.0",
+                )
+                .note("raven programs may not select raw Scratch storage; every `let`, `list` and `map` is lowered into the VMS")
+                .note("drop the decorator; if the declaration came from an older example, `raven expand` shows the VMS cells it now owns"));
         }
-        Ok(out)
+        Ok(Vec::new())
     }
 
     /// Refuse decorators on an item that cannot take one.
@@ -385,10 +378,14 @@ impl Parser<'_> {
         Err(self
             .err(
                 first.span,
-                format!("`@{}` is a decorator, and {what} cannot take one", first.name.name),
+                format!(
+                    "`@{}` is a decorator, and {what} cannot take one",
+                    first.name.name
+                ),
             )
-            .note("a decorator goes on the line above a `var` declaration")
-            .note("the decorators are `@scratch_global` and `@scratch_sprite`, which store a `var` or a `list` as a real Scratch variable or list"))
+            .note(
+                "decorators are not part of raven 1.0; every declaration is lowered into the VMS",
+            ))
     }
 
     fn target(&mut self) -> Result<TargetDecl> {
@@ -423,7 +420,7 @@ impl Parser<'_> {
                     "a target cannot be declared inside another target",
                 ));
             }
-            items.push(self.item()?);
+            items.extend(self.item()?);
         }
         self.expect(P::RBrace)?;
         Ok(items)
@@ -456,27 +453,6 @@ impl Parser<'_> {
             Scalar::Num => Ty::Num,
             Scalar::Str => Ty::Str,
             Scalar::Bool => Ty::Bool,
-        })
-    }
-
-    /// `watch score, best;`
-    fn watch_decl(&mut self) -> Result<WatchDecl> {
-        let start = self.expect_kw(Kw::Watch)?.span;
-        let mut names = Vec::new();
-        loop {
-            names.push(self.expect_ident("a variable or list name")?);
-            if !self.eat(P::Comma) {
-                break;
-            }
-        }
-        let end = self.expect(P::Semi)?;
-        Ok(WatchDecl {
-            names,
-
-            span: Span::new(
-                start.pos,
-                end.span.pos.col.saturating_sub(start.pos.col) + 1,
-            ),
         })
     }
 
@@ -546,25 +522,13 @@ impl Parser<'_> {
     }
 
     fn var_decl(&mut self, public: bool) -> Result<VarDecl> {
-        let start = self.expect_kw(Kw::Var)?.span;
-        // `var $i: num = 0;` inside a macro names a variable the caller owns:
-        // the `$` marks it as a substitution rather than a hygienic temporary.
-        let name = match self.peek().clone() {
-            Tok::Param(raw) => {
-                let token = self.bump();
-                Ident::new(format!("${raw}"), token.span)
-            }
-            _ => self.expect_ident("a variable name")?,
+        let start = self.expect_kw(Kw::Let)?.span;
+        let name = self.expect_ident("a name")?;
+        let ty = if self.eat(P::Colon) {
+            Some(self.ty()?)
+        } else {
+            None
         };
-        if !self.at_punct(P::Colon) {
-            return Err(self
-                .err(name.span, format!("`{}` needs a type", name.name))
-                .note(
-                    "a declaration is `var name: type = value;`, for example `var score: num = 0;`",
-                ));
-        }
-        self.bump();
-        let ty = self.ty()?;
         self.expect(P::Eq)?;
         let init = self.initializer()?;
         let semi = self.expect(P::Semi)?;
@@ -573,8 +537,7 @@ impl Parser<'_> {
             name,
             ty,
             init,
-            // A decorator is parsed by `item`; a `var` inside a macro body is a
-            // hygienic temporary and has nowhere to put one.
+            // Decorators are rejected before a declaration is parsed.
             decorators: Vec::new(),
 
             span: Span::new(
@@ -617,87 +580,251 @@ impl Parser<'_> {
         Ok(BroadcastDecl { name, span: start })
     }
 
-    fn costume_decl(&mut self) -> Result<CostumeDecl> {
-        let start = self.expect_kw(Kw::Costume)?.span;
-        let (name, _) = self.expect_str("a costume name")?;
-        self.expect(P::Eq)?;
-        let (path, path_span) = self.expect_str("an asset path")?;
-        let mut center = None;
-        if let Tok::Ident(word) = self.peek().clone() {
-            if word == "center" {
-                self.bump();
-                let (x, _) = self.expect_str("a centre x")?;
-                let (y, _) = self.expect_str("a centre y")?;
-                center = Some((x, y));
-            }
-        }
-        self.expect(P::Semi)?;
-        Ok(CostumeDecl {
-            name,
-            path,
-            center,
-            span: start,
-            path_span,
-        })
-    }
-
-    fn sound_decl(&mut self) -> Result<SoundDecl> {
-        let start = self.expect_kw(Kw::Sound)?.span;
-        let (name, _) = self.expect_str("a sound name")?;
-        self.expect(P::Eq)?;
-        let (path, path_span) = self.expect_str("an asset path")?;
-        self.expect(P::Semi)?;
-        Ok(SoundDecl {
-            name,
-            path,
-            span: start,
-            path_span,
-        })
-    }
-
-    fn proc_decl(&mut self, public: bool) -> Result<ProcDecl> {
-        let start = self.expect_kw(Kw::Proc)?.span;
-        let name = self.expect_ident("a procedure name")?;
-        self.expect(P::LParen)?;
-        let mut params = Vec::new();
-        if !self.at_punct(P::RParen) {
+    fn string_array(&mut self, what: &str) -> Result<Vec<(String, Span)>> {
+        self.expect(P::LBracket)?;
+        let mut values = Vec::new();
+        if !self.at_punct(P::RBracket) {
             loop {
-                let param_span = self.span();
-                let param_name = self.expect_ident("a parameter name")?;
-                self.expect(P::Colon)?;
-                let ty = self.scalar("a parameter type")?;
-                params.push(Param {
-                    name: param_name,
-                    ty,
-                    span: param_span,
-                });
+                let (text, span) = self.expect_str(what)?;
+                values.push((text, span));
                 if !self.eat(P::Comma) {
                     break;
                 }
             }
         }
-        self.expect(P::RParen)?;
-        self.check_duplicates(
-            &params.iter().map(|p| &p.name).collect::<Vec<_>>(),
-            "parameter",
-        )?;
-        let ret = if self.eat(P::Arrow) {
-            Some(self.ty()?)
-        } else {
-            None
-        };
-        let warp = self.eat_kw(Kw::Warp);
-        let body = self.block()?;
-        Ok(ProcDecl {
-            public,
-            name,
-            params,
-            ret,
-            warp,
-            body,
+        self.expect(P::RBracket)?;
+        Ok(values)
+    }
 
+    fn asset_number(&mut self, what: &str) -> Result<(String, Span)> {
+        let start = self.span();
+        let negative = if self.at_punct(P::Minus) {
+            self.bump();
+            true
+        } else {
+            false
+        };
+        match self.peek().clone() {
+            Tok::Number(text) => {
+                let token = self.bump();
+                let text = if negative { format!("-{text}") } else { text };
+                Ok((text, Span::new(start.pos, token.span.len.max(1))))
+            }
+            _ => {
+                let sign = if negative { "-" } else { "" };
+                Err(self.expected(&format!("{what} ({sign}number)")))
+            }
+        }
+    }
+
+    fn whole_number(&self, key: &str, text: &str, span: Span, positive: bool) -> Result<u32> {
+        let value: f64 = text.parse().unwrap_or(f64::NAN);
+        let range = if positive { "positive" } else { "non-negative" };
+        if !value.is_finite()
+            || value.fract() != 0.0
+            || (positive && value < 1.0)
+            || (!positive && value < 0.0)
+            || value > u32::MAX as f64
+        {
+            return Err(self.err(span, format!("`{key}` must be a {range} whole number")));
+        }
+        Ok(value as u32)
+    }
+
+    fn costume_decl(&mut self) -> Result<Vec<Item>> {
+        let start = self.expect_kw(Kw::Costume)?.span;
+        if self.at_punct(P::LBracket) {
+            let names = self.string_array("a costume name")?;
+            self.expect(P::Eq)?;
+            let paths = self.string_array("an asset path")?;
+            if names.is_empty() {
+                return Err(self.err(start, "a bulk costume declaration needs at least one name"));
+            }
+            if names.len() != paths.len() {
+                return Err(self
+                    .err(
+                        start,
+                        format!(
+                            "a bulk costume declaration has {} name(s) but {} path(s)",
+                            names.len(),
+                            paths.len()
+                        ),
+                    )
+                    .note("write one path for every name, in the same order"));
+            }
+            self.expect(P::Semi)?;
+            return Ok(names
+                .into_iter()
+                .zip(paths)
+                .map(|((name, _), (path, path_span))| {
+                    Item::Costume(CostumeDecl {
+                        name,
+                        path,
+                        center: None,
+                        bitmap_resolution: None,
+                        span: start,
+                        path_span,
+                    })
+                })
+                .collect());
+        }
+        let (name, _) = self.expect_str("a costume name")?;
+        self.expect(P::Eq)?;
+        let (path, path_span) = self.expect_str("an asset path")?;
+        let mut center = None;
+        let mut bitmap_resolution = None;
+        if self.at_punct(P::LBrace) {
+            self.bump();
+            while !self.at_punct(P::RBrace) {
+                let key = self.expect_ident("a costume property")?;
+                self.expect(P::Colon)?;
+                match key.name.as_str() {
+                    "center" => {
+                        if center.is_some() {
+                            return Err(self.err(key.span, "the costume already has a `center`"));
+                        }
+                        self.expect(P::LBracket)?;
+                        let (x, _) = self.asset_number("the rotation centre x")?;
+                        self.expect(P::Comma)?;
+                        let (y, _) = self.asset_number("the rotation centre y")?;
+                        self.expect(P::RBracket)?;
+                        center = Some((x, y));
+                    }
+                    "bitmapResolution" => {
+                        if bitmap_resolution.is_some() {
+                            return Err(
+                                self.err(key.span, "the costume already has a `bitmapResolution`")
+                            );
+                        }
+                        let (text, span) = self.asset_number("the bitmap resolution")?;
+                        bitmap_resolution =
+                            Some(self.whole_number("bitmapResolution", &text, span, true)?);
+                    }
+                    other => {
+                        return Err(self
+                            .err(key.span, format!("`costume` has no property `{other}`"))
+                            .note("a costume accepts `center` and `bitmapResolution`"));
+                    }
+                }
+                if !self.eat(P::Comma) {
+                    break;
+                }
+            }
+            self.expect(P::RBrace)?;
+        } else if let Tok::Ident(word) = self.peek().clone() {
+            if word == "center" {
+                let span = self.span();
+                return Err(self
+                    .err(span, "costume metadata is written in braces")
+                    .note("write `{ center: [x, y] }` after the asset path")
+                    .note("for example `costume \"hero\" = \"hero.svg\" { center: [0, 0] };`"));
+            }
+        }
+        self.expect(P::Semi)?;
+        Ok(vec![Item::Costume(CostumeDecl {
+            name,
+            path,
+            center,
+            bitmap_resolution,
             span: start,
-        })
+            path_span,
+        })])
+    }
+
+    fn sound_decl(&mut self) -> Result<Vec<Item>> {
+        let start = self.expect_kw(Kw::Sound)?.span;
+        if self.at_punct(P::LBracket) {
+            let names = self.string_array("a sound name")?;
+            self.expect(P::Eq)?;
+            let paths = self.string_array("an asset path")?;
+            if names.is_empty() {
+                return Err(self.err(start, "a bulk sound declaration needs at least one name"));
+            }
+            if names.len() != paths.len() {
+                return Err(self
+                    .err(
+                        start,
+                        format!(
+                            "a bulk sound declaration has {} name(s) but {} path(s)",
+                            names.len(),
+                            paths.len()
+                        ),
+                    )
+                    .note("write one path for every name, in the same order"));
+            }
+            self.expect(P::Semi)?;
+            return Ok(names
+                .into_iter()
+                .zip(paths)
+                .map(|((name, _), (path, path_span))| {
+                    Item::Sound(SoundDecl {
+                        name,
+                        path,
+                        format: None,
+                        rate: None,
+                        sample_count: None,
+                        span: start,
+                        path_span,
+                    })
+                })
+                .collect());
+        }
+        let (name, _) = self.expect_str("a sound name")?;
+        self.expect(P::Eq)?;
+        let (path, path_span) = self.expect_str("an asset path")?;
+        let mut format = None;
+        let mut rate = None;
+        let mut sample_count = None;
+        if self.at_punct(P::LBrace) {
+            self.bump();
+            while !self.at_punct(P::RBrace) {
+                let key = self.expect_ident("a sound property")?;
+                self.expect(P::Colon)?;
+                match key.name.as_str() {
+                    "format" => {
+                        if format.is_some() {
+                            return Err(self.err(key.span, "the sound already has a `format`"));
+                        }
+                        let (value, _) = self.expect_str("the sound format")?;
+                        format = Some(value);
+                    }
+                    "rate" => {
+                        if rate.is_some() {
+                            return Err(self.err(key.span, "the sound already has a `rate`"));
+                        }
+                        let (text, span) = self.asset_number("the sample rate")?;
+                        rate = Some(self.whole_number("rate", &text, span, true)?);
+                    }
+                    "sampleCount" => {
+                        if sample_count.is_some() {
+                            return Err(self.err(key.span, "the sound already has a `sampleCount`"));
+                        }
+                        let (text, span) = self.asset_number("the sample count")?;
+                        sample_count =
+                            Some(self.whole_number("sampleCount", &text, span, false)?);
+                    }
+                    other => {
+                        return Err(self
+                            .err(key.span, format!("`sound` has no property `{other}`"))
+                            .note("a sound accepts `format`, `rate` and `sampleCount`"));
+                    }
+                }
+                if !self.eat(P::Comma) {
+                    break;
+                }
+            }
+            self.expect(P::RBrace)?;
+        }
+        self.expect(P::Semi)?;
+        Ok(vec![Item::Sound(SoundDecl {
+            name,
+            path,
+            format,
+            rate,
+            sample_count,
+            span: start,
+            path_span,
+        })])
     }
 
     fn fn_decl(&mut self, public: bool) -> Result<FnDecl> {
@@ -731,18 +858,38 @@ impl Parser<'_> {
             &params.iter().map(|p| &p.name).collect::<Vec<_>>(),
             "parameter",
         )?;
-        self.expect(P::Arrow)?;
-        let ret = self.ty()?;
+        let ret = if self.eat(P::Arrow) {
+            Some(self.ty()?)
+        } else {
+            None
+        };
+        let warp = self.eat_kw(Kw::Warp);
         self.expect(P::LBrace)?;
-        let body = self.expr()?;
+        let mut body = Vec::new();
+        let mut tail = None;
+        while !self.at_punct(P::RBrace) {
+            if matches!(self.peek(), Tok::Eof) {
+                return Err(self.err(self.span(), "unclosed `{`"));
+            }
+            let save = self.at;
+            if let Ok(candidate) = self.struct_value() {
+                if self.at_punct(P::RBrace) {
+                    tail = Some(candidate);
+                    break;
+                }
+            }
+            self.at = save;
+            body.push(self.stmt()?);
+        }
         self.expect(P::RBrace)?;
         Ok(FnDecl {
             public,
             name,
             params,
             ret,
+            warp,
             body,
-
+            tail,
             span: start,
         })
     }
@@ -891,6 +1038,23 @@ impl Parser<'_> {
 
     fn stmt(&mut self) -> Result<Stmt> {
         let start = self.span();
+        if self.at_kw(Kw::Pub) {
+            return Err(self
+                .err(
+                    start,
+                    "`pub` is only allowed on a top-level item, not inside a block or function body",
+                )
+                .note("a block `let` is already visible only inside its `{ … }`; remove the `pub`")
+                .note("to share state, declare it at the top level of a target or module"));
+        }
+        if self.at_kw(Kw::Var) {
+            return Err(self
+                .err(start, "`var` was removed from raven: use `let`")
+                .note("inside a block, `let name = value;` is scoped to its block")
+                .note(
+                    "a top-level `let` is initialised after the green flag; `pub let` shares it",
+                ));
+        }
         if self.at_kw(Kw::Let) {
             return self.let_stmt();
         }
@@ -951,12 +1115,6 @@ impl Parser<'_> {
         if self.at_kw(Kw::Match) {
             return self.match_stmt();
         }
-        if self.at_kw(Kw::Var) {
-            // A `var` statement is a macro temporary; the checker rejects it
-            // anywhere else, because Scratch variables belong to a target.
-            let decl = self.var_decl(false)?;
-            return Ok(Stmt::Var(decl));
-        }
         if let Tok::Param(name) = self.peek().clone() {
             // `$i = e;` and `$i += e;` assign to the name the caller supplied; a
             // bare `$body;` is the block a `block` parameter stands for.
@@ -978,7 +1136,7 @@ impl Parser<'_> {
             let value = if self.at_punct(P::Semi) {
                 None
             } else {
-                Some(self.expr()?)
+                Some(self.struct_value()?)
             };
             self.expect(P::Semi)?;
             return Ok(Stmt::Return(ReturnStmt { value, span: start }));
@@ -1673,14 +1831,15 @@ impl Parser<'_> {
         Ok(expr)
     }
 
-    /// A literal used as a `var` or `const` initializer.
+    /// A top-level `let` initializer: an expression, a list literal, or a struct
+    /// literal. The lowerer evaluates it in the generated green-flag bootstrap.
     fn initializer(&mut self) -> Result<Initializer> {
         if self.at_punct(P::LBracket) {
             self.bump();
             let mut items = Vec::new();
             if !self.at_punct(P::RBracket) {
                 loop {
-                    items.push(self.literal("a literal")?);
+                    items.push(self.struct_value()?);
                     if !self.eat(P::Comma) {
                         break;
                     }
@@ -1689,14 +1848,11 @@ impl Parser<'_> {
             self.expect(P::RBracket)?;
             return Ok(Initializer::Items(items));
         }
-        // `Point { x: 0, y: 0 }`: a struct is built by naming its fields. The
-        // name is read and dropped here; the declaration's type says which
-        // struct it is, and the lowerer checks the two agree.
         if matches!(self.peek(), Tok::Ident(_)) && self.at_punct_n(1, P::LBrace) {
-            self.bump();
-            return Ok(Initializer::Fields(self.struct_fields()?));
+            let name = self.expect_ident("a struct name")?;
+            return Ok(Initializer::Fields(name, self.struct_fields()?));
         }
-        Ok(Initializer::Value(self.literal("a literal")?))
+        Ok(Initializer::Value(self.expr()?))
     }
 
     /// The `{ field: value, … }` of a struct literal, after the struct's name.

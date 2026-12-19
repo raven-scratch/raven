@@ -362,10 +362,9 @@ pub static BINDINGS: &[Row] = &[
     row("operator_mathop", val("operators", "mathop", Value::Num)),
     // --------------------------------------------------------------- Data --
     //
-    // Nothing here names a Scratch variable, because raven does not declare one
-    // unless the source asked: a Scratch-storage decorator on a `var` stores it
-    // in a real Scratch variable or list, and everything else is a cell of the
-    // virtual memory system. The five blocks below are therefore refused rather
+    // Nothing here names a Scratch variable, because raven does not declare
+    // one: every `let`, `list` and `map` is storage in the virtual memory
+    // system. The five blocks below are therefore refused rather
     // than bound:
     // they are the low-level name-and-value interface, and raven's whole claim
     // is that a program cannot reach it.
@@ -374,7 +373,7 @@ pub static BINDINGS: &[Row] = &[
         no(
             "data",
             "value_of",
-            "a program never names a Scratch variable; `var n: num = 0;` is a VMS cell, and `n` reads it",
+            "a program never names a Scratch variable; `let n: num = 0;` is a VMS cell, and `n` reads it",
         ),
     ),
     row(
@@ -394,7 +393,7 @@ pub static BINDINGS: &[Row] = &[
         no(
             "data",
             "show_variable",
-            "a VMS cell has no monitor; `watch n;` shows a mirror, and a decorator stores it in a Scratch variable",
+            "a VMS cell has no monitor; raven 1.0 has no Scratch-variable mirror",
         ),
     ),
     row(
@@ -402,7 +401,7 @@ pub static BINDINGS: &[Row] = &[
         no(
             "data",
             "hide_variable",
-            "a VMS cell has no monitor; `watch n;` shows a mirror, and a decorator stores it in a Scratch variable",
+            "a VMS cell has no monitor; raven 1.0 has no Scratch-variable mirror",
         ),
     ),
     // A list is a run of the virtual memory system now, not a Scratch list, so
@@ -453,7 +452,7 @@ pub static BINDINGS: &[Row] = &[
     ),
     row(
         "data_showlist",
-        no("data", "show_list", "a list is a run of the VMS and has no monitor; `watch xs;` shows one, and a decorator makes the list Scratch's own"),
+        no("data", "show_list", "a list is a run of the VMS and has no monitor; raven 1.0 has no Scratch-list mirror"),
     ),
     row(
         "data_hidelist",

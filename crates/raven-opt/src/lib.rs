@@ -16,12 +16,12 @@
 //!
 //! # What it will not do
 //!
-//! [`optimize`] is the whole list of rewrites, and each one is an identity in
-//! Scratch's own semantics applied to operands the compiler already knows. The
-//! two that a layer like this obviously wants -- inlining a procedure, and
-//! substituting a reporter into the place that reads it -- were both written and
-//! measured and are **not** here, with the numbers in that module's header. A
-//! rewrite that is merely usually right is not in this program.
+//! `optimize` folds literals, simplifies literal branches and boolean slots,
+//! inlines local procedures only when the copy is provably cheaper and preserves
+//! `warp`/stop behaviour, and removes unreachable local procedures. It does not
+//! propagate variables or shared list cells, does not reassociate floating-point
+//! arithmetic, and does not fold sampled reporters. A rewrite that is merely
+//! usually right is not in this program.
 //!
 //! # Using it
 //!
@@ -169,6 +169,8 @@ pub fn optimize_project(manifest_path: &Path, output: &Path) -> Result<Report> {
         report.files += 1;
         report.folded.folded += folded.folded;
         report.folded.simplified += folded.simplified;
+        report.folded.inlined += folded.inlined;
+        report.folded.removed += folded.removed;
         if folded.total() > 0 {
             report.changed += 1;
         }
@@ -260,6 +262,8 @@ pub fn optimize_in_place(manifest_path: &Path) -> Result<Report> {
         report.files += 1;
         report.folded.folded += folded.folded;
         report.folded.simplified += folded.simplified;
+        report.folded.inlined += folded.inlined;
+        report.folded.removed += folded.removed;
         if folded.total() > 0 {
             report.changed += 1;
         }

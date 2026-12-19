@@ -32,25 +32,9 @@ pub struct BuildOutput {
     pub output_file: String,
 }
 
-/// Knobs for a build. The default matches the historical behaviour.
+/// Knobs for a build.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct BuildOptions {
-    /// Reject blocks that vanilla Scratch cannot run. Without this, such a
-    /// block is emitted with a warning; with it, it is a hard error.
-    pub strict: bool,
-}
-
-impl BuildOptions {
-    /// The options a `--strict` build uses.
-    ///
-    /// A constructor rather than a struct literal at each call site, because
-    /// every field added here would otherwise have to be added to every test
-    /// that only cares about one of them.
-    #[must_use]
-    pub const fn strict() -> Self {
-        Self { strict: true }
-    }
-}
+pub struct BuildOptions {}
 
 /// Compile the project described by `manifest_path`.
 pub fn build(manifest_path: &Path) -> Result<BuildOutput> {
@@ -58,7 +42,7 @@ pub fn build(manifest_path: &Path) -> Result<BuildOutput> {
 }
 
 /// Compile the project described by `manifest_path` with explicit options.
-pub fn build_with_options(manifest_path: &Path, options: BuildOptions) -> Result<BuildOutput> {
+pub fn build_with_options(manifest_path: &Path, _options: BuildOptions) -> Result<BuildOutput> {
     let root = manifest_path
         .parent()
         .map(Path::to_path_buf)
@@ -74,7 +58,6 @@ pub fn build_with_options(manifest_path: &Path, options: BuildOptions) -> Result
         assets: Vec::new(),
         extended_used: HashSet::new(),
         extended_sites: Vec::new(),
-        strict: options.strict,
     };
     compiler.run()
 }
@@ -89,11 +72,10 @@ struct Compiler {
     assets: Vec<Asset>,
     extended_used: HashSet<&'static str>,
     extended_sites: Vec<ExtendedSite>,
-    strict: bool,
 }
 
-/// One use of a block only extended runtimes provide, kept so `--strict` can
-/// point at the offending source line.
+/// One use of a block only extended runtimes provide, kept so the diagnostic
+/// can point at the offending source line.
 struct ExtendedSite {
     opcode: &'static str,
     src: Rc<Source>,
@@ -546,6 +528,7 @@ impl Compiler {
             tidy_layout(&mut target_json.blocks);
             target_json.costumes = std::mem::take(&mut emitter.costumes);
             target_json.sounds = std::mem::take(&mut emitter.sounds);
+            apply_target_state(&mut target_json, &target.entries, is_stage, &target.src)?;
 
             // Project-wide variables live on the stage; a sprite carries only its
             // own. A `global var` written in a sprite file is therefore not in
@@ -597,37 +580,23 @@ impl Compiler {
             sb3_targets.push(target_json);
         }
 
-        // ---- 5. Report anything that needs an extended runtime.
+        // ---- 5. Extended blocks are outside the language's target.
         let mut extended: Vec<&str> = self.extended_used.iter().copied().collect();
         extended.sort_unstable();
-        if self.strict && !self.extended_sites.is_empty() {
+        if !self.extended_sites.is_empty() {
             let site = &self.extended_sites[0];
             let mut diag = site
                 .src
                 .error(
                     site.pos,
-                    format!(
-                        "`{}` is a block vanilla Scratch does not have",
-                        site.opcode
-                    ),
+                    format!("`{}` is a block vanilla Scratch does not have", site.opcode),
                 )
-                .note("`--strict` rejects blocks that only extended Scratch runtimes provide")
-                .note("vanilla Scratch silently skips blocks it does not know, so the project would not run as written")
-                .note("remove the block, or build without `--strict`");
+                .note("raven-asm writes vanilla Scratch 3 projects only")
+                .note("TurboWarp and every other extended Scratch runtime are out of scope");
             if extended.len() > 1 {
                 diag = diag.note(format!("this project also uses: {}", extended.join(", ")));
             }
             return Err(Error::new(diag));
-        }
-        if !extended.is_empty() {
-            self.warnings.push(
-                Diag::warning(format!(
-                    "this project uses {} block(s) that vanilla Scratch does not have",
-                    extended.len()
-                ))
-                .note(extended.join(", "))
-                .note("these run on TurboWarp and on other extended Scratch runtimes"),
-            );
         }
 
         let mut extension_list: Vec<String> = extensions.into_iter().collect();
@@ -828,6 +797,7 @@ impl Compiler {
                     syms.sounds.push(s.name.clone());
                 }
                 Item::Broadcast(_) => {}
+                Item::State(_) => {}
                 Item::Proc(p) => {
                     // A call is a bare name, so a procedure that reuses a block
                     // name would silently take over that block for every script
@@ -858,6 +828,30 @@ impl Compiler {
                                 .fresh(&format!("arg:{}:{}:{}", target.name, p.name, param.name)),
                         );
                     }
+                    if let Some(declared) = &p.proccode {
+                        if let Err(message) = validate_proccode(declared, &p.params) {
+                            return Err(Error::new(
+                                src.error(p.pos, message)
+                                    .note("a custom-block label contains one placeholder per parameter, in order: `%s`, `%n`, `%b`")
+                                    .note("for example: `proccode \"move %s by %n\";`"),
+                            ));
+                        }
+                        proccode.clone_from(declared);
+                    }
+                    if let Some(earlier) =
+                        syms.procs.iter().find(|other| other.proccode == proccode)
+                    {
+                        return Err(Error::new(
+                            src.error(
+                                p.pos,
+                                format!(
+                                    "custom-block label `{proccode}` is already used by `{}`",
+                                    earlier.name
+                                ),
+                            )
+                            .note("two custom blocks in one target need distinct labels"),
+                        ));
+                    }
                     syms.procs.push(ProcInfo {
                         name: p.name.clone(),
                         params: p.params.clone(),
@@ -871,6 +865,193 @@ impl Compiler {
         }
         Ok(syms)
     }
+}
+
+/// Check a custom-block label against the procedure's parameter list.
+fn validate_proccode(code: &str, params: &[Param]) -> std::result::Result<(), String> {
+    let mut kinds = Vec::new();
+    let mut chars = code.chars();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            match chars.next() {
+                Some('s') => kinds.push(ParamKind::String),
+                Some('n') => kinds.push(ParamKind::Number),
+                Some('b') => kinds.push(ParamKind::Boolean),
+                Some(other) => {
+                    // A percent sign not followed by a placeholder letter is
+                    // just part of the label; put the character back by
+                    // continuing with the next one.
+                    let _ = other;
+                }
+                None => {}
+            }
+        }
+    }
+    if kinds.len() != params.len() {
+        return Err(format!(
+            "custom-block label has {} placeholder(s), but the procedure has {} parameter(s)",
+            kinds.len(),
+            params.len()
+        ));
+    }
+    for (index, (found, param)) in kinds.iter().zip(params).enumerate() {
+        if *found != param.kind {
+            return Err(format!(
+                "placeholder {} of the custom-block label is `%{}`, but parameter `{}` is `{}`",
+                index + 1,
+                found.proccode_letter(),
+                param.name,
+                param.kind.spelling()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn state_number(entry: &StateEntry) -> std::result::Result<f64, String> {
+    match entry.value {
+        StateValue::Number(n) if n.is_finite() => Ok(n),
+        StateValue::Number(_) => Err(format!("`{}` must be a finite number", entry.key)),
+        _ => Err(format!("`{}` must be a number", entry.key)),
+    }
+}
+
+fn state_integer(entry: &StateEntry) -> std::result::Result<u32, String> {
+    let n = state_number(entry)?;
+    if n.fract() != 0.0 || n < 0.0 || n > f64::from(u32::MAX) {
+        return Err(format!(
+            "`{}` must be a non-negative whole number",
+            entry.key
+        ));
+    }
+    Ok(n as u32)
+}
+
+fn state_bool(entry: &StateEntry) -> std::result::Result<bool, String> {
+    match entry.value {
+        StateValue::Bool(b) => Ok(b),
+        _ => Err(format!("`{}` must be `true` or `false`", entry.key)),
+    }
+}
+
+fn state_string(entry: &StateEntry) -> std::result::Result<String, String> {
+    match &entry.value {
+        StateValue::Str(s) => Ok(s.clone()),
+        _ => Err(format!("`{}` must be a string", entry.key)),
+    }
+}
+
+/// Apply `state { ... }` items to a target before the block emitter fills in
+/// the rest of the record.
+fn apply_target_state(
+    target: &mut sb3::Target,
+    entries: &[ScopedItem],
+    is_stage: bool,
+    src: &Source,
+) -> Result<()> {
+    let mut seen = HashSet::new();
+    for scoped in entries {
+        let item = &scoped.item;
+        let Item::State(decl) = item else {
+            continue;
+        };
+        for entry in &decl.entries {
+            if !seen.insert(entry.key.clone()) {
+                return Err(Error::new(
+                    src.error(entry.pos, format!("duplicate state key `{}`", entry.key)),
+                ));
+            }
+            let fail = |message: String| -> Error {
+                let note = if is_stage {
+                    "stage state keys are `tempo`, `videoTransparency`, `videoState`, `textToSpeechLanguage`, `volume` and `currentCostume`"
+                } else {
+                    "sprite state keys are `visible`, `x`, `y`, `size`, `direction`, `draggable`, `rotationStyle`, `volume` and `currentCostume`"
+                };
+                Error::new(src.error(entry.pos, message).note(note))
+            };
+            match (is_stage, entry.key.as_str()) {
+                (true, "tempo") => {
+                    target.tempo = Some(state_integer(entry).map_err(fail)?);
+                }
+                (true, "videoTransparency") => {
+                    let value = state_integer(entry).map_err(fail)?;
+                    if value > 100 {
+                        return Err(fail(
+                            "`videoTransparency` must be between 0 and 100".to_string(),
+                        ));
+                    }
+                    target.video_transparency = Some(value);
+                }
+                (true, "videoState") => {
+                    let value = state_string(entry).map_err(fail)?;
+                    if !matches!(value.as_str(), "on" | "off" | "on-flipped") {
+                        return Err(fail(format!(
+                            "unknown `videoState` `{value}`; use `on`, `off` or `on-flipped`"
+                        )));
+                    }
+                    target.video_state = Some(value);
+                }
+                (true, "textToSpeechLanguage") => match &entry.value {
+                    StateValue::Null => target.text_to_speech_language = Some(None),
+                    StateValue::Str(language) => {
+                        target.text_to_speech_language = Some(Some(language.clone()));
+                    }
+                    _ => {
+                        return Err(fail(
+                            "`textToSpeechLanguage` must be a language code or `null`".to_string(),
+                        ))
+                    }
+                },
+                (_, "volume") => {
+                    target.volume = state_number(entry).map_err(fail)?;
+                }
+                (_, "currentCostume") => {
+                    let index = state_integer(entry).map_err(fail)?;
+                    if index as usize >= target.costumes.len() {
+                        return Err(fail(format!(
+                            "`currentCostume` is {index}, but the target declares {} costume(s)",
+                            target.costumes.len()
+                        )));
+                    }
+                    target.current_costume = index;
+                }
+                (false, "visible") => {
+                    target.visible = Some(state_bool(entry).map_err(fail)?);
+                }
+                (false, "x") => {
+                    target.x = Some(state_number(entry).map_err(fail)?);
+                }
+                (false, "y") => {
+                    target.y = Some(state_number(entry).map_err(fail)?);
+                }
+                (false, "size") => {
+                    target.size = Some(state_number(entry).map_err(fail)?);
+                }
+                (false, "direction") => {
+                    target.direction = Some(state_number(entry).map_err(fail)?);
+                }
+                (false, "draggable") => {
+                    target.draggable = Some(state_bool(entry).map_err(fail)?);
+                }
+                (false, "rotationStyle") => {
+                    let value = state_string(entry).map_err(fail)?;
+                    if !matches!(value.as_str(), "all around" | "left-right" | "don't rotate") {
+                        return Err(fail(format!(
+                            "unknown `rotationStyle` `{value}`; use `all around`, `left-right` or `don't rotate`"
+                        )));
+                    }
+                    target.rotation_style = Some(value);
+                }
+                (_, key) => {
+                    return Err(fail(format!(
+                        "unknown state key `{key}` for {}",
+                        if is_stage { "the stage" } else { "a sprite" }
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The `mode` string the editor expects.
@@ -1057,7 +1238,7 @@ impl<'a> Emitter<'a> {
             asset_id: asset.md5.clone(),
             name: decl.name.clone(),
             // Scratch's own serializer always writes this key, SVG included.
-            bitmap_resolution: Some(1),
+            bitmap_resolution: Some(decl.bitmap_resolution.unwrap_or(1)),
             md5ext: filename,
             data_format: asset.data_format.clone(),
             rotation_center_x: center.0,
@@ -1074,7 +1255,7 @@ impl<'a> Emitter<'a> {
                     .note("sounds must be .wav or .mp3"),
             ));
         }
-        let (rate, sample_count) = if asset.data_format == "wav" {
+        let (detected_rate, detected_count) = if asset.data_format == "wav" {
             match assets::wav_info(&asset.data) {
                 Some((r, c)) => (Some(r), Some(c)),
                 None => (None, None),
@@ -1092,9 +1273,9 @@ impl<'a> Emitter<'a> {
             asset_id: asset.md5.clone(),
             name: decl.name.clone(),
             data_format: asset.data_format.clone(),
-            format: String::new(),
-            rate,
-            sample_count,
+            format: decl.format.clone().unwrap_or_default(),
+            rate: decl.rate.or(detected_rate),
+            sample_count: decl.sample_count.or(detected_count),
             md5ext: filename,
         })
     }

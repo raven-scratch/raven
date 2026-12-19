@@ -109,14 +109,27 @@ fn item(out: &mut String, item: &Item, depth: usize) {
             if let Some((x, y)) = decl.center {
                 out.push_str(&format!(" center {} {}", number(x), number(y)));
             }
+            if let Some(resolution) = decl.bitmap_resolution {
+                out.push_str(&format!(" bitmapResolution {resolution}"));
+            }
             out.push_str(";\n");
         }
         Item::Sound(decl) => {
             out.push_str(&format!(
-                "{pad}sound {} = {};\n",
+                "{pad}sound {} = {}",
                 quote(&decl.name),
                 quote(&decl.path)
             ));
+            if let Some(format) = &decl.format {
+                out.push_str(&format!(" format {}", quote(format)));
+            }
+            if let Some(rate) = decl.rate {
+                out.push_str(&format!(" rate {rate}"));
+            }
+            if let Some(sample_count) = decl.sample_count {
+                out.push_str(&format!(" sampleCount {sample_count}"));
+            }
+            out.push_str(";\n");
         }
         Item::Proc(decl) => {
             out.push_str(&pad);
@@ -130,6 +143,9 @@ fn item(out: &mut String, item: &Item, depth: usize) {
                 out.push_str(&format!("{}: {}", param.name, param.kind.spelling()));
             }
             out.push(')');
+            if let Some(code) = &decl.proccode {
+                out.push_str(&format!(" proccode {}", quote(code)));
+            }
             if decl.warp {
                 out.push_str(" warp");
             }
@@ -140,6 +156,23 @@ fn item(out: &mut String, item: &Item, depth: usize) {
             out.push_str(&format!("{pad}}}\n"));
         }
         Item::Stmt(stmt) => statement(out, stmt, depth),
+        Item::State(decl) => {
+            if decl.entries.is_empty() {
+                out.push_str(&format!("{pad}state {{}}\n"));
+            } else {
+                out.push_str(&format!("{pad}state {{\n"));
+                for entry in &decl.entries {
+                    let value = match &entry.value {
+                        StateValue::Number(n) => number(*n),
+                        StateValue::Str(s) => quote(s),
+                        StateValue::Bool(b) => b.to_string(),
+                        StateValue::Null => "null".to_string(),
+                    };
+                    out.push_str(&format!("{pad}    {} = {};\n", entry.key, value));
+                }
+                out.push_str(&format!("{pad}}}\n"));
+            }
+        }
     }
 }
 
@@ -337,7 +370,11 @@ mod tests {
         round_trips("broadcast \"reset\";\n");
         round_trips("costume \"backdrop1\" = \"assets/backdrop.svg\";\n");
         round_trips("costume \"c\" = \"a.svg\" center 1 2;\n");
+        round_trips("costume \"c\" = \"a.png\" center 1 2 bitmapResolution 2;\n");
         round_trips("sound \"pop\" = \"assets/pop.wav\";\n");
+        round_trips(
+            "sound \"pop\" = \"assets/pop.wav\" format \"adpcm\" rate 22050 sampleCount 4410;\n",
+        );
     }
 
     #[test]

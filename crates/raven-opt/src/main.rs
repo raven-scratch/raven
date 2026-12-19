@@ -1,8 +1,7 @@
 //! The `raven-opt` command line interface.
 //!
 //! One job: a raven-asm project in, an optimised raven-asm project out. There is
-//! no `--optimize` here because the whole program is the optimiser; there is no
-//! `--strict` because this is not a compiler and has nothing to reject; and there
+//! no `--optimize` here because the whole program is the optimiser, and there
 //! is no `--debug` because the output *is* the source.
 
 use clap::Parser;
@@ -18,10 +17,12 @@ use std::path::PathBuf;
     long_about = "Reads a raven-asm project, rewrites it to emit fewer Scratch blocks for \
                   the same program, and writes raven-asm source back out. What comes out \
                   builds with `raven-asm build` and means what it meant before.\n\n\
-                  Every rewrite is an identity in Scratch's own semantics applied to operands \
-                  the compiler already knows; the ones that would need an inference -- \
-                  propagating a variable, inlining a procedure, substituting a reporter -- are \
-                  not made. raven-asm itself never optimises: run this if you want it."
+                  The pass folds literals using the VM's own arithmetic, simplifies literal \
+                  branches and boolean slots, inlines a local procedure only when the body \
+                  can be copied safely and the target gets smaller, and removes unreachable \
+                  local procedures. It does not propagate variables or list cells, rearrange \
+                  floating-point arithmetic, or fold sampled reporters. raven-asm itself \
+                  never optimises: run this if you want it."
 )]
 struct Cli {
     /// Path to the manifest

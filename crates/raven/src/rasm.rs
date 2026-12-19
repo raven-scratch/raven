@@ -152,6 +152,7 @@ fn print_items(out: &mut String, items: &[Item], depth: usize, markers: bool) {
                 Item::Costume(decl) => decl.path_pos,
                 Item::Sound(decl) => decl.path_pos,
                 Item::Proc(decl) => decl.pos,
+                Item::State(decl) => decl.pos,
                 Item::Stmt(stmt) => stmt.pos,
             };
             marker(out, pos, &pad);
@@ -188,14 +189,27 @@ fn print_items(out: &mut String, items: &[Item], depth: usize, markers: bool) {
                 if let Some((x, y)) = costume.center {
                     out.push_str(&format!(" center {} {}", number(x), number(y)));
                 }
+                if let Some(resolution) = costume.bitmap_resolution {
+                    out.push_str(&format!(" bitmapResolution {resolution}"));
+                }
                 out.push_str(";\n");
             }
             Item::Sound(sound) => {
                 out.push_str(&format!(
-                    "{pad}sound {} = {};\n",
+                    "{pad}sound {} = {}",
                     quote(&sound.name),
                     quote(&sound.path)
                 ));
+                if let Some(format) = &sound.format {
+                    out.push_str(&format!(" format {}", quote(format)));
+                }
+                if let Some(rate) = sound.rate {
+                    out.push_str(&format!(" rate {rate}"));
+                }
+                if let Some(count) = sound.sample_count {
+                    out.push_str(&format!(" sampleCount {count}"));
+                }
+                out.push_str(";\n");
             }
             Item::Proc(proc) => {
                 let params: Vec<String> = proc
@@ -213,6 +227,7 @@ fn print_items(out: &mut String, items: &[Item], depth: usize, markers: bool) {
                 out.push_str(&format!("{pad}}}\n"));
             }
             Item::Stmt(stmt) => print_stmt(out, stmt, depth),
+            Item::State(_) => {}
         }
     }
 }
@@ -341,6 +356,7 @@ mod tests {
                         name: "idle".into(),
                         path: "assets/idle.svg".into(),
                         center: Some((32.0, 32.0)),
+                        bitmap_resolution: None,
                         pos: GENERATED,
                         path_pos: GENERATED,
                     }),
@@ -352,6 +368,7 @@ mod tests {
                         }],
                         warp: true,
                         body: vec![stmt("motion_movesteps", vec![call("arg", Vec::new())])],
+                        proccode: None,
                         pos: GENERATED,
                     }),
                     Item::Stmt(block(
