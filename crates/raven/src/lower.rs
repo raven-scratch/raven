@@ -1796,7 +1796,7 @@ fn list_reset_stmts(
 /// The prelude module, parsed once from the source that ships with the compiler.
 #[derive(Debug)]
 struct Prelude {
-    macros: HashMap<String, Rc<MacroDef>>,
+    macros: HashMap<String, Vec<Rc<MacroDef>>>,
 }
 
 impl Prelude {
@@ -1807,10 +1807,10 @@ impl Prelude {
         for item in &file.items {
             match item {
                 Item::Macro(decl) => {
-                    macros.insert(
-                        decl.name.name.clone(),
-                        Rc::new(MacroDef::from_decl(decl, Origin::Prelude)),
-                    );
+                    macros
+                        .entry(decl.name.name.clone())
+                        .or_insert_with(Vec::new)
+                        .push(Rc::new(MacroDef::from_decl(decl, Origin::Prelude)));
                 }
                 other => {
                     return Err(Error::msg(format!(
@@ -1870,13 +1870,34 @@ impl MacroDef {
         let params: Vec<String> = self
             .params
             .iter()
-            .map(|p| format!("${}: {}", p.name.name, p.kind.describe()))
+            .map(|p| {
+                if p.default.is_some() {
+                    format!("${}: {} = …", p.name.name, p.kind.describe())
+                } else {
+                    format!("${}: {}", p.name.name, p.kind.describe())
+                }
+            })
             .collect();
         let result = match self.result {
             ast::MacroResult::Expr(ty) => ty.name().to_string(),
             ast::MacroResult::Stmts => "stmts".to_string(),
         };
         format!("{}({}) -> {result}", self.name, params.join(", "))
+    }
+
+    /// How many arguments must be written at a call site.
+    fn required_args(&self) -> usize {
+        self.params.iter().filter(|p| p.default.is_none()).count()
+    }
+
+    /// Whether a call with `count` arguments selects this overload.
+    fn accepts(&self, count: usize) -> bool {
+        count >= self.required_args() && count <= self.params.len()
+    }
+
+    /// Whether two definitions claim at least one of the same arities.
+    fn overlaps(&self, other: &MacroDef) -> bool {
+        self.required_args() <= other.params.len() && other.required_args() <= self.params.len()
     }
 }
 
@@ -2053,7 +2074,7 @@ struct Unit<'a> {
     /// out here means the same thing in a sprite.
     memory: &'a mut Memory,
 
-    macros: HashMap<String, Rc<MacroDef>>,
+    macros: HashMap<String, Vec<Rc<MacroDef>>>,
     consts: HashMap<String, ast::Literal>,
     /// The `struct`s this target can see, by interned id.
     structs: HashMap<crate::ty::StructId, Rc<StructInfo>>,
@@ -2287,7 +2308,13 @@ impl<'a> Unit<'a> {
                 if self.funcs.contains_key(&decl.name.name) {
                     return Err(duplicate(source, &decl.name, "function"));
                 }
-                self.check_macro_duplicate(source, &decl.name, "function")?;
+                if self
+                    .macros
+                    .get(&decl.name.name)
+                    .is_some_and(|defs| defs.iter().any(|d| !matches!(d.origin, Origin::Prelude)))
+                {
+                    return Err(duplicate(source, &decl.name, "function"));
+                }
                 let mut params = Vec::with_capacity(decl.params.len());
                 for param in &decl.params {
                     let scalar = match param.ty {
@@ -2373,11 +2400,20 @@ impl<'a> Unit<'a> {
                 if let Some(error) = reserved(&decl.name.name, decl.name.span, source) {
                     return Err(error);
                 }
-                self.check_macro_duplicate(source, &decl.name, "macro")?;
-                self.macros.insert(
-                    decl.name.name.clone(),
-                    Rc::new(MacroDef::from_decl(decl, Origin::File(path.to_path_buf()))),
-                );
+                let def = Rc::new(MacroDef::from_decl(decl, Origin::File(path.to_path_buf())));
+                let overloads = self.macros.entry(decl.name.name.clone()).or_default();
+                // A user definition shadows every prelude overload of that name.
+                overloads.retain(|existing| !matches!(existing.origin, Origin::Prelude));
+                if let Some(clash) = overloads.iter().find(|existing| existing.overlaps(&def)) {
+                    let mut error = duplicate(source, &decl.name, "macro");
+                    // `duplicate` has no room for the two signatures; add them
+                    // as notes so the user can see which arities collide.
+                    error = error
+                        .note(format!("the new overload is {}", def.signature()))
+                        .note(format!("the existing one is {}", clash.signature()));
+                    return Err(error);
+                }
+                overloads.push(def);
             }
             Item::Struct(decl) => {
                 if let Some(error) = reserved(&decl.name.name, decl.name.span, source) {
@@ -2403,18 +2439,6 @@ impl<'a> Unit<'a> {
             | Item::Script(_) => {}
         }
         Ok(())
-    }
-
-    /// A user definition may replace a prelude macro, but not another user's.
-    ///
-    /// The prelude is documented as shadowable; two definitions in the same file
-    /// are still a mistake.
-    fn check_macro_duplicate(&self, source: &Source, name: &Ident, what: &str) -> Result<()> {
-        match self.macros.get(&name.name) {
-            Some(existing) if matches!(existing.origin, Origin::Prelude) => Ok(()),
-            Some(_) => Err(duplicate(source, name, what)),
-            None => Ok(()),
-        }
     }
 
     /// Record which functions are recursive, and a chain through the cycle.
@@ -2483,11 +2507,13 @@ impl<'a> Unit<'a> {
     /// `for` inside a `for`, which does.
     fn compute_macro_cycles(&mut self) {
         let mut edges: HashMap<String, Vec<String>> = HashMap::new();
-        for (name, def) in &self.macros {
+        for (name, overloads) in &self.macros {
             let mut calls = Vec::new();
-            match &def.body {
-                MacroBody::Stmts(stmts) => collect_calls_block(stmts, &mut calls),
-                MacroBody::Expr(expr) => collect_calls_expr(expr, &mut calls),
+            for def in overloads {
+                match &def.body {
+                    MacroBody::Stmts(stmts) => collect_calls_block(stmts, &mut calls),
+                    MacroBody::Expr(expr) => collect_calls_expr(expr, &mut calls),
+                }
             }
             calls.retain(|called| self.macros.contains_key(called));
             calls.sort();
@@ -3883,7 +3909,7 @@ impl<'a> Unit<'a> {
             }
             Stmt::Match(match_stmt) => self.match_statement(match_stmt, source, params),
             Stmt::Macro(call) => {
-                let expansion = self.expand(call, source, params)?;
+                let (expansion, _) = self.expand(call, source, params)?;
                 match expansion {
                     Expansion::Stmts(stmts) => self.lower_macro_stmts(&stmts, source, params),
                     Expansion::Expr(_) => Err(Error::new(
@@ -4110,28 +4136,20 @@ impl<'a> Unit<'a> {
         // A macro or `fn` in statement position. A macro that takes a `block`
         // parameter is written with the block after the call, exactly as the
         // body-taking blocks are.
-        if single && self.macros.contains_key(&call.callee.last().name) {
-            let mut args: Vec<MacroArg> = call.args.iter().cloned().map(MacroArg::Expr).collect();
-            if let Some(body) = &call.body {
-                args.push(MacroArg::Block(body.clone()));
-            }
-            let macro_call = ast::MacroCall {
-                name: call.callee.last().clone(),
-                args,
-                span: call.span,
-            };
-            let expansion = self.expand(&macro_call, source, params)?;
-            return match expansion {
-                Expansion::Stmts(stmts) => self.lower_macro_stmts(&stmts, source, params),
-                Expansion::Expr(_) => Err(Error::new(
-                    source
-                        .error(
-                            call.span.pos,
-                            format!("`{}` produces a value", call.callee.last().name),
-                        )
-                        .note("use it where a value is expected"),
-                )),
-            };
+        if single
+            && self.macros.contains_key(&call.callee.last().name)
+            && !self.funcs.contains_key(&call.callee.last().name)
+        {
+            let name = &call.callee.last().name;
+            return Err(Error::new(
+                source
+                    .error(
+                        call.callee.span.pos,
+                        format!("macros are called with `!`: write `{name}!(…)`"),
+                    )
+                    .span(call.callee.span.len)
+                    .note("the bare `name(…)` call syntax is reserved for functions and standard blocks"),
+            ));
         }
 
         // A call to one of the target's functions.
@@ -4376,14 +4394,11 @@ impl<'a> Unit<'a> {
             }
             Expr::Interpolated { parts, span } => self.interpolated(parts, *span, source, params),
             Expr::Macro(call) => {
-                let def = self.macros.get(&call.name.name).cloned();
-                let expansion = self.expand(call, source, params)?;
+                let (expansion, def) = self.expand(call, source, params)?;
                 match expansion {
                     Expansion::Expr(expr) => {
                         let typed = self.lower_macro_expr(&expr, source, params)?;
-                        if let Some(def) = &def {
-                            self.check_result(def, &typed, call.span, source)?;
-                        }
+                        self.check_result(&def, &typed, call.span, source)?;
                         Ok(typed)
                     }
                     Expansion::Stmts(_) => Err(Error::new(
@@ -4585,22 +4600,16 @@ impl<'a> Unit<'a> {
                 return self.convert(&name, call, source, params);
             }
             self.reject_unsubstituted(&name, call.callee.span, source)?;
-            if let Some(def) = self.macros.get(&name).cloned() {
-                let macro_call = ast::MacroCall {
-                    name: call.callee.last().clone(),
-                    args: call.args.iter().cloned().map(MacroArg::Expr).collect(),
-                    span: call.span,
-                };
-                return match self.expand(&macro_call, source, params)? {
-                    Expansion::Expr(expr) => {
-                        let typed = self.lower_macro_expr(&expr, source, params)?;
-                        self.check_result(&def, &typed, call.span, source)?;
-                        Ok(typed)
-                    }
-                    Expansion::Stmts(_) => Err(Error::new(
-                        source.error(call.span.pos, format!("`{}` produces statements", def.name)),
-                    )),
-                };
+            if self.macros.contains_key(&name) && !self.funcs.contains_key(&name) {
+                return Err(Error::new(
+                    source
+                        .error(
+                            call.callee.span.pos,
+                            format!("macros are called with `!`: write `{name}!(…)`"),
+                        )
+                        .span(call.callee.span.len)
+                        .note("the bare `name(…)` call syntax is reserved for functions and standard blocks"),
+                ));
             }
             if let Some(info) = self.funcs.get(&name).cloned() {
                 let Some(ret) = info.ret else {
@@ -6351,34 +6360,52 @@ impl<'a> Unit<'a> {
         call: &ast::MacroCall,
         source: &Rc<Source>,
         params: &[(String, Scalar)],
-    ) -> Result<Expansion> {
+    ) -> Result<(Expansion, Rc<MacroDef>)> {
         let name = call.name.name.clone();
-        let Some(def) = self.macros.get(&name).cloned() else {
+        let candidates = self.macros.get(&name).cloned().unwrap_or_default();
+        if candidates.is_empty() {
             return Err(Error::new(
                 source
-                    .error(call.name.span.pos, format!("cannot find `{name}`"))
+                    .error(call.name.span.pos, format!("cannot find a macro `{name}`"))
                     .span(call.name.span.len),
-            ));
-        };
-        if call.args.len() != def.params.len() {
-            let expected: Vec<String> = def.params.iter().map(|p| p.name.name.clone()).collect();
+            )
+            .note(format!(
+                "`{name}!(…)` calls a macro; `{name}(…)` calls a function or standard block"
+            )));
+        }
+        let given = call.args.len();
+        let Some(def) = candidates.iter().find(|def| def.accepts(given)).cloned() else {
+            if let [only] = candidates.as_slice() {
+                let expected: Vec<String> =
+                    only.params.iter().map(|p| p.name.name.clone()).collect();
+                return Err(Error::new(
+                    source
+                        .error(
+                            call.span.pos,
+                            format!(
+                                "`{}` takes {} argument{}, but {} were given",
+                                only.name,
+                                only.required_args(),
+                                if only.required_args() == 1 { "" } else { "s" },
+                                given
+                            ),
+                        )
+                        .span(call.span.len)
+                        .note(format!("{} takes {}", only.name, expected.join(", ")))
+                        .note(format!("it is declared as {}", only.signature())),
+                ));
+            }
+            let signatures: Vec<String> = candidates.iter().map(|def| def.signature()).collect();
             return Err(Error::new(
                 source
                     .error(
                         call.span.pos,
-                        format!(
-                            "`{}` takes {} argument{}, but {} were given",
-                            def.name,
-                            def.params.len(),
-                            if def.params.len() == 1 { "" } else { "s" },
-                            call.args.len()
-                        ),
+                        format!("`{name}` has no overload that takes {given} argument(s)"),
                     )
                     .span(call.span.len)
-                    .note(format!("{} takes {}", def.name, expected.join(", ")))
-                    .note(format!("it is declared as {}", def.signature())),
+                    .note(format!("its overloads are {}", signatures.join("; "))),
             ));
-        }
+        };
         // A macro is refused when its *definition* reaches itself. A call that
         // arrives through a substituted argument is the caller's code, not a
         // step of this expansion, so `for` inside `for` is not a cycle.
@@ -6404,15 +6431,29 @@ impl<'a> Unit<'a> {
             ));
         }
 
-        // Check the arguments against the declared parameter kinds.
+        // Check the arguments against the declared parameter kinds. An omitted
+        // trailing argument is filled from the parameter's default expression,
+        // with the arguments already matched substituted for its `$` names.
         let mut subs: HashMap<String, ast::MacroArg> = HashMap::new();
-        for (param, written) in def.params.iter().zip(call.args.iter()) {
+        let empty_renames = HashMap::new();
+        for (index, param) in def.params.iter().enumerate() {
             // A name written where the macro wants an `ident` is a name, not an
             // expression: `repeat_counted(step, 5)` reads better than making the
             // caller remember which parameters are mentions.
-            let arg = &coerce_arg(&param.kind, written);
+            let (arg, omitted) = match call.args.get(index) {
+                Some(written) => (coerce_arg(&param.kind, written), false),
+                None => {
+                    let Some(default) = &param.default else {
+                        unreachable!("the selected overload accepts this arity")
+                    };
+                    (
+                        MacroArg::Expr(subst_expr(default, &subs, &empty_renames, &def)),
+                        true,
+                    )
+                }
+            };
             let ok = matches!(
-                (&param.kind, arg),
+                (&param.kind, &arg),
                 (ast::MacroParamKind::Block, MacroArg::Block(_))
                     | (ast::MacroParamKind::Ident, MacroArg::Ident(_))
                     | (ast::MacroParamKind::Expr(_), MacroArg::Expr(_))
@@ -6421,20 +6462,28 @@ impl<'a> Unit<'a> {
                 return Err(Error::new(
                     source
                         .error(
-                            macro_arg_span(arg).pos,
+                            if omitted {
+                                call.span.pos
+                            } else {
+                                macro_arg_span(&arg).pos
+                            },
                             format!(
                                 "`{}` expects {} for `${}`, found {}",
                                 def.name,
                                 param.kind.describe(),
                                 param.name.name,
-                                describe_arg(arg)
+                                describe_arg(&arg)
                             ),
                         )
-                        .span(macro_arg_span(arg).len),
+                        .span(if omitted {
+                            call.span.len
+                        } else {
+                            macro_arg_span(&arg).len
+                        }),
                 ));
             }
             if let (ast::MacroParamKind::Expr(Some(want)), MacroArg::Expr(expr)) =
-                (&param.kind, arg)
+                (&param.kind, &arg)
             {
                 if self.macros.contains_key(&name) {
                     // The argument is lowered again where it is substituted, so
@@ -6462,7 +6511,7 @@ impl<'a> Unit<'a> {
                     }
                 }
             }
-            subs.insert(param.name.name.clone(), arg.clone());
+            subs.insert(param.name.name.clone(), arg);
         }
 
         // A substitution used in more than one statement of the expansion must
@@ -6506,16 +6555,17 @@ impl<'a> Unit<'a> {
         }
 
         let renames = self.renames(&def);
-        match &def.body {
-            MacroBody::Expr(expr) => Ok(Expansion::Expr(subst_expr(expr, &subs, &renames, &def))),
+        let expansion: Expansion = match &def.body {
+            MacroBody::Expr(expr) => Expansion::Expr(subst_expr(expr, &subs, &renames, &def)),
             MacroBody::Stmts(body) => {
                 let mut out = Vec::new();
                 for stmt in body {
                     out.extend(subst_stmt(stmt, &subs, &renames, &def));
                 }
-                Ok(Expansion::Stmts(out))
+                Expansion::Stmts(out)
             }
-        }
+        };
+        Ok((expansion, def))
     }
 
     /// Lower an expanded macro body: one nested expansion deeper, and inside a

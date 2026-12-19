@@ -76,9 +76,10 @@ operations. State is declared with `let` and `const`, using the types
   `let` bindings may shadow outer local bindings. A `let` inside an `fn` body
   is block-scoped in the same way.
 - A `let` inside an `fn` uses one cell per declaration rather than a per-call
-  stack cell. Recursive `fn` definitions are rejected, so a call cannot
-  re-enter itself; two scripts in one target that call the same yielding `fn`
-  concurrently still share its cells. Pass the value as a parameter or use
+  stack cell. A recursive `fn` that returns a value is rejected, so a result
+  frame cannot re-enter itself; a recursive void `fn` is accepted only without
+  VMS-cell allocations in its body. Two scripts in one target that call the same
+  yielding `fn` concurrently still share its cells. Pass the value as a parameter or use
   top-level state when calls need independent storage.
 
 ## Types and values
@@ -158,8 +159,14 @@ private declarations.
 ## Compile-time and run-time abstraction
 
 `macro` is the compile-time abstraction. It accepts expression, identifier and
-statement-block parameters, is expanded hygienically and has a cycle check and
-an expansion depth limit.
+statement-block parameters (with optional trailing expr defaults), is called
+with an explicit `!`, may be overloaded by non-overlapping arity, is expanded
+hygienically, and has a cycle check and an expansion depth limit. A bare
+`name(...)` call is always a function or standard-library call.
+
+`#[...]` attributes are declarative metadata with no procedural macro behavior.
+In 1.0 they are accepted only before `costume` and `sound` declarations; all
+other uses are diagnosed.
 
 `fn` is the run-time callable abstraction. It takes scalar parameters, has a
 statement body and optional tail expression, an optional `warp`, and may
@@ -179,7 +186,7 @@ destination. The lowering is a real custom-block call, not a macro expansion.
 no effectful `return`-stopping mismatch, matches the caller's `warp` state and
 substitutes each pure argument at most once, and the inlined program is no
 larger. Recursion and re-entrant calls would need a per-call stack, so recursive
-`fn` definitions are rejected.
+returning `fn` definitions are rejected.
 
 Scripts start with an `on` hat.
 

@@ -101,11 +101,14 @@ block call.
 
 ## Macros
 
-Macros are expanded before blocks exist. Names introduced by a macro are
-renamed per expansion (hygiene) to fresh cells; an `ident` parameter uses the
-caller's name; an expression parameter used once may be effectful, while one
-used more than once across statements must be pure. Expansion is total: the
-macro definition graph is acyclic and expansion stops at depth 32.
+Macros are called explicitly with `!` and expanded before blocks exist. The
+selected overload is chosen by argument count; omitted trailing parameters with
+defaults are filled with their default expressions at the call site. Names
+introduced by a macro are renamed per expansion (hygiene) to fresh cells; an
+`ident` parameter uses the caller's name; an expression parameter used once may
+be effectful, while one used more than once across statements must be pure.
+Expansion is total: the macro definition graph is acyclic and expansion stops
+at depth 32.
 
 ## Reproducibility
 

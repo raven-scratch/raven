@@ -2257,7 +2257,7 @@ sprite "Hud" {
         let row = 0;
         let i = start;
         repeat_until i >= n {
-            let label = floor(i / 2) + 1;
+            let label = floor!(i / 2) + 1;
             // \l because a run starts in capitals and a move is written in lower.
             let line = f"\\l{label}.{log[i + 1]}";
             if i + 1 < n { line = f"{line} {log[i + 2]}"; }
@@ -2268,7 +2268,7 @@ sprite "Hud" {
     }
 
     fn clock_text() -> str warp {
-        let m = floor(secs / 60);
+        let m = floor!(secs / 60);
         let s = secs % 60;
         if s < 10 { return f"{m}:0{s}"; }
         return f"{m}:{s}";
@@ -2276,7 +2276,7 @@ sprite "Hud" {
 
     fn clock_line() warp {
         shown = secs;
-        text(f"MOVE {floor(log.len() / 2) + 1}   {clock_text()}", PANEL, P_CLOCK,8);
+        text(f"MOVE {floor!(log.len() / 2) + 1}   {clock_text()}", PANEL, P_CLOCK,8);
     }
 
     /// The three buttons at the foot of the panel: a new game, turning the board
@@ -2425,7 +2425,7 @@ sprite "Hud" {
             text("PIECE SET", 0, S_SUB_Y,7.1);
             for i in 0..SET_N {
                 let col = i % S_COLS;
-                let row = floor(i / S_COLS);
+                let row = floor!(i / S_COLS);
                 let x = S_GRID_X + col * S_STEP;
                 let y = S_GRID_Y - row * S_STEP;
                 if i == pset {

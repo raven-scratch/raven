@@ -111,6 +111,8 @@ fn reset_score() { ... }
 fn clamp(value: num, low: num, high: num) -> num { ... }
 fn square(x: num) -> num { x * x }
 macro twice($x: expr<num>) -> num { $x + $x }
+macro tile($x: expr<num>, $y: expr<num> = 0) -> Point { Point { x: $x, y: $y } }
+let doubled = twice!(21);
 ```
 
 - `fn` is a function. It takes scalar parameters, has a statement body and an
@@ -123,16 +125,26 @@ macro twice($x: expr<num>) -> num { $x + $x }
   result cells; a struct-returning call is a place and is only written in a
   `let` initializer, a `return`, or another function's tail. Parameters are
   scalar-only and list/map returns are refused; see [types](types.md).
-  Recursive `fn` definitions are rejected. `raven-opt` may inline a safe call
-  when the result is no larger than the call it replaces.
+  A recursive `fn` that returns a value is rejected; a recursive void `fn` is
+  accepted only when it allocates no VMS cells in its body (`let` or a `for`
+  counter). `raven-opt` may inline a safe call when the result is no larger
+  than the call it replaces.
 - `macro` is the compile-time abstraction and can return an expression or
   statements. Parameters are `$name: expr[<type>]`, `$name: ident`, or
-  `$name: block`. Macros are hygienic and total (the definition graph is acyclic;
-  the expansion depth limit is 32). A macro parameter used more than once across
-  statements must be pure; see [macros](macros.md).
+  `$name: block`; a trailing `expr` parameter may have a default. Macros are
+  called with an explicit `!` (`twice!(21)`, `repeat_n!(5, { ... })`, or
+  `name! { ... }`), never by a bare `name(...)` call. Overloads are distinguished
+  by arity, and their accepted arities must not overlap. Macros are hygienic and
+  total (the definition graph is acyclic; the expansion depth limit is 32). A
+  macro parameter used more than once across statements must be pure; see
+  [macros](macros.md).
 - `return value;` is allowed only in a non-void `fn`. In a void `fn` only
   `return;` is accepted. The value is carried by a VMS cell or
   struct frame and the generated Scratch block is still a custom block.
+- `#[...]` attributes are declarative metadata, not macros. In 1.0 they are
+  accepted only on `costume` and `sound` declarations; there are no procedural
+  attribute macros. Compile-time code generation uses macro calls with `!` (or
+  the prelude's keyword macros `for`, `while`, `loop`).
 
 Scripts are attached only through hats:
 

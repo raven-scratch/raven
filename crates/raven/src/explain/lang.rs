@@ -72,13 +72,17 @@ pub const RULES: &str = r#"
 # `match` arms use literal or `const` patterns; `_` must be last.
 
 # # Macros and functions
+# Macros are called with `!`: `name!(args)`, `name![args]` or `name! { ... }`.
+# A bare `name(...)` call is a function or standard block, never a macro.
+# Trailing `expr` parameters may have defaults; overloads are distinguished by
+# arity and must not accept overlapping counts.
 # A macro call graph is acyclic; expansion stops at 32 levels.
 # A macro parameter used in more than one statement of an expansion must be
 # given an expression that is safe to evaluate more than once.
 # An `fn` has scalar parameters, an optional result type and an optional `warp`
 # modifier (off by default). It is a real Scratch custom block; a returning
 # `fn` also writes its result through VMS cells. Recursive returning `fn`
-# definitions are refused, and a recursive void `fn` may not declare `let`.
+# definitions are refused.
 # Module imports must be acyclic.
 
 # # Vanilla Scratch only
@@ -86,9 +90,11 @@ pub const RULES: &str = r#"
 # and `sensing_online`) are refused by every layer.
 # Standard-library calls are always qualified (`motion::move_steps`). A bare
 # standard-library spelling is an error with the qualified form in the note.
-# Menu values come from their type (`Key::Space`, `MathOp::Floor`). Project
-# names (costumes, sounds, backdrops, broadcasts) are string literals checked
-# against the declarations in scope.
+# Menu values are typed: fixed menus use variants (`Key::Space`,
+# `MathOp::Floor`), project-name menus use `Costume::from("idle")`,
+# `Sound::from("beep")`, `Backdrop::from("sky")` or `Sprite::from("Player")` with
+# literal names checked against the declarations in scope, or a computed
+# reporter where Scratch accepts one. A raw string is not a dropdown value.
 
 # # What is deliberately absent
 #   if c { 1 } else { 2 }     no conditional expression; use an if statement
@@ -131,7 +137,7 @@ scalar      = "num" | "str" | "bool"
 fn_def      = "fn" IDENT "(" [ fn_params ] ")" [ "->" type ] [ "warp" ] block
 fn_params   = IDENT ":" scalar { "," IDENT ":" scalar }
 macro_def   = "macro" IDENT "(" [ macro_params ] ")" "->" macro_result ( "{" expr "}" | block )
-macro_params= "$" IDENT ":" macro_kind
+macro_params= "$" IDENT ":" macro_kind [ "=" expr ]
 macro_kind  = "expr" [ "<" type ">" ] | "ident" | "block"
 macro_result= type | "stmts"
 script      = "on" hat block
@@ -139,7 +145,7 @@ hat         = IDENT [ "(" [ expr { "," expr } ] ")" ]
 
 stmt        = let | assign | op_assign | return | if_stmt | repeat_stmt
             | repeat_until | forever | loop_stmt | while_stmt | for_stmt
-            | match_stmt | call ";"
+            | match_stmt | macro_call [ ";" ] | call ";"
 let         = "let" IDENT [ ":" type ] "=" expr ";"
 assign      = lvalue "=" expr ";"
 lvalue      = IDENT | "$" IDENT | index | field
@@ -156,6 +162,8 @@ while_stmt  = "while" expr block
 for_stmt    = "for" IDENT "in" ( expr ".." expr | expr "..=" expr | IDENT ) block
 match_stmt  = "match" expr "{" { pattern "=>" ( block | expr "," ) } "}"
 call        = path [ "(" [ expr { "," expr } ] ")" ]
+macro_call  = IDENT "!" ( "(" [ expr { "," expr } ] ")" | "[" [ expr { "," expr } ] "]"
+            | block ) [ block ]
 
 expr        = logic
 logic       = compare { ( "&&" | "||" ) compare }
@@ -187,12 +195,11 @@ pub const SYNTAX: &str = r#"
 # A target file starts with `stage { … }` or `sprite "Name" { … }`. A module file
 # has no target. Declarations: top-level `let name[: type] = initializer;` (a
 # scalar, list, map or struct literal), `const name: type = literal;`, `struct Name { field: type, … }`,
-# `broadcast "name";`, `costume "name" = "path" { center: [x, y], bitmapResolution: 2 };`,
-# `sound "name" = "path" { format: "wav", rate: 44100, sampleCount: 32000 };`.
-# `costume ["a", "b"] = ["a.svg", "b.svg"];` and the matching `sound` bulk form
-# expand into several declarations; names and paths must be non-empty and equal
-# in length, and bulk declarations carry no per-item options. `pub` and `use`
-# are described on the modules page.
+# `broadcast "name";`, and one asset per declaration:
+# `#[center(0, 0)] #[bitmap_resolution(2)] costume "name" = "path";` or
+# `#[format("wav")] #[rate(44100)] #[sample_count(32000)] sound "name" = "path";`.
+# Attributes are declarative metadata, belong only to `costume` and `sound`, and
+# each may appear at most once. `pub` and `use` are described on the modules page.
 # Every target needs a costume. Top-level and `const` initializers are literals
 # only; computed initial values are assigned in a script. A top-level `let` is
 # initialized once by the generated green-flag bootstrap (taking over the flag
@@ -205,7 +212,12 @@ pub const SYNTAX: &str = r#"
 # optional scalar or struct result carried through VMS cells. `warp` runs the
 # custom block without screen refreshes and is off by default.
 # `macro name(params) -> type|stmts { … }` has expression, identifier and
-# statement-block parameters and is expanded at compile time.
+# statement-block parameters and is expanded at compile time. Trailing `expr`
+# parameters may have defaults; overloads by arity are allowed when their
+# accepted arities are disjoint.
+# `#[...]` attributes are declarative metadata for `costume` and `sound` only.
+# There are no procedural attribute macros in 1.0; compile-time code generation
+# is spelled with `!` macro calls.
 
 # # Scripts
 # A script is `on <hat> block`. Hats are standard-library names with menu types
@@ -235,8 +247,11 @@ pub const SYNTAX: &str = r#"
 # are `p.x` cells with a constant offset.
 # Standard-library calls are qualified: `motion::move_steps(10)`,
 # `sensing::answer()`. There is no bare standard-library form in 1.0.
-# Menu variants are `Type::Variant` (`Key::Space`, `MathOp::Floor`). A project
-# name is a string literal checked against the target's declarations.
+# Menu values have their own types. Fixed menus use variants (`Key::Space`,
+# `MathOp::Floor`, `Sprite::MousePointer`); project-name menus use
+# `Costume::from("idle")`, `Sound::from("beep")`, `Backdrop::from("sky")` or
+# `Sprite::from("Player")`, with literal names checked at compile time or a
+# computed reporter where Scratch permits one. Raw strings are not menu values.
 # `num(x)` and `str(x)` are the only conversions. A scalar-returning `fn` call
 # may appear inside an expression; its call is hoisted before the expression.
 # A struct-returning `fn` call is a place and is valid only as the initializer of
@@ -255,9 +270,9 @@ pub const TYPES: &str = r#"
 # K and V are scalars. `struct Name { field: type, … }` is an owned place whose
 # fields may be scalars or other structs; a struct field cannot be a list or map.
 # A `list` or `map` type is written with scalar element/key/value types only.
-# There is no tuple, union, enum, generic type parameter or interface. Menu
-# types (for example `Key`, `MathOp`) are literal categories in the standard
-# library, not first-class values.
+# There is no tuple, union, enum or generic type parameter. Menu types (for
+# example `Key`, `MathOp`, `Costume`, `Sprite`) are first-class values whose
+# constructors and uses are checked against the Scratch menu they belong to.
 
 # # Values and places
 # `num`, `str` and `bool` are copyable scalar values.
@@ -290,10 +305,11 @@ pub const TYPES: &str = r#"
 # generated green-flag bootstrap. It is never block-local. `pub` is top-level
 # only.
 # A `let` inside a block is block-scoped inside a script or procedure; it may
-# infer its type from its initializer. A `let` in a script is one VMS cell per
-# declaration, reused on each pass of the block. A `let` in a procedure is one
-# cell per procedure, shared by every call of that procedure; a recursive
-# procedure may not declare `let`.
+# infer its type from its initializer. A `let` in a script or `fn` is one VMS
+# cell per declaration, reused on each execution. A recursive `fn` that returns a
+# value is rejected, so its result frame is never re-entered while it is in use.
+# A recursive void `fn` is accepted only when it allocates no VMS cells (no `let`
+# or `for` counter) in its body, which would otherwise be shared by every call.
 
 # # Purity and macros
 # Every standard-library block is classified pure, sampled or effectful. A macro
@@ -410,7 +426,7 @@ pub const MACROS: &str = r#"
 # # One mechanism
 # raven has four forms of abstraction:
 #   macro   a compile-time expression or statement substitution with expression,
-#           identifier and block parameters;
+#           identifier and block parameters, called with `!`;
 #   fn      a run-time function lowered to a real Scratch custom block with
 #           scalar parameters, optional warp and an optional scalar or struct
 #           result;
@@ -425,12 +441,24 @@ pub const MACROS: &str = r#"
 # lowerings, not macros. Every other convenience is either a prelude macro
 # (`while`, `for`, `loop`, `abs`, `floor`, …) or a standard-library call.
 
+# # Calling a macro
+# A macro is called explicitly: `name!(args)` for an expression or statement,
+# `name![args]` for the same argument list in brackets, or `name! { ... }` for a
+# statement macro whose only argument is a block. A statement macro can also
+# write a trailing block after its parenthesized arguments: `name!(a, b) { ... }`.
+# An expression macro never has a block argument. A bare `name(...)` call is a
+# function or standard-library call; old macro calls are diagnosed with the
+# missing `!`.
+# Overloads share a name when their accepted argument counts do not overlap;
+# trailing `expr` parameters can have defaults, which fill omitted arguments at
+# the call site. Arity selects the overload, not argument type.
+
 # # Parameters
 # A macro parameter is written `$name`: `expr` (optionally with a type),
 # `ident` or `block`. An `ident` parameter is replaced by the caller's identifier
 # (so `for x in items` can read the list's name and length). A `block` parameter
 # is a sequence of statements spliced at each use. An `expr` parameter is
-# substituted at each use.
+# substituted at each use; a trailing `expr` parameter may write `= default`.
 # Hygiene: names a macro introduces are renamed to fresh cells for each
 # expansion; names that arrive as arguments resolve where the argument was
 # written. This keeps a macro from capturing a caller variable and from being
@@ -438,8 +466,8 @@ pub const MACROS: &str = r#"
 
 # # The once rule
 # A parameter used in more than one statement of an expansion must be given an
-# expression that is safe to evaluate more than once. `twice(sensing::timer())`
-# is refused; `twice(2)` is fine. Uses inside a single statement are always
+# expression that is safe to evaluate more than once. `twice!(sensing::timer())`
+# is refused; `twice!(2)` is fine. Uses inside a single statement are always
 # safe. `let v = expr;` samples the value once.
 
 # # Totality and nesting
@@ -458,8 +486,8 @@ pub const MACROS: &str = r#"
 # `return` writes the cell and stops the script; a struct `return` copies the
 # place into the caller's result frame. The call is a real custom-block call; an
 # expression call is hoisted before the expression. Recursive returning
-# functions are refused, and recursive void functions may not declare `let`. A
-# function is emitted once per target that calls it and only when called.
+# functions are refused. A function is emitted once per target that calls it and
+# only when called.
 "#;
 
 /// `modules` — files, `use`, visibility and what an import costs.

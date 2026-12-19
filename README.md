@@ -238,15 +238,26 @@ is the contract. It is implemented — `raven build` writes a working `.sb3`:
   list. Block-local struct bindings follow a move rule: assigning the whole
   binding moves it, so using the source afterwards is an error, while top-level
   and shared state and single-field reads remain usable.
-* **`macro`** — compile-time, hygienic, acyclic, and inlined at every call site,
-  so macros cost nothing at run time.
+* **Assets** — one declaration per costume or sound, with Rust-style metadata
+  attributes: `#[center(x, y)] #[bitmap_resolution(n)] costume "idle" = "idle.svg";`
+  and `#[format("wav")] #[rate(n)] #[sample_count(n)] sound "beep" = "beep.wav";`.
+  Attributes are metadata, not macros; names and paths are checked, and assets
+  enter a target in source order: the target's own declarations first, then
+  module assets in module order (depth-first in `use` order, dependencies
+  before importers, each module once).
+* **`macro`** — compile-time, hygienic, acyclic, and expanded at every explicit
+  `name!(...)` call site, so macros cost nothing at run time. Trailing expression
+  parameters can have defaults, macros can be overloaded by disjoint arity, and
+  a bare `name(...)` is never a macro call.
 * **`fn`** — the one run-time callable: scalar parameters, an optional `warp`
   after the return type, optional return type (`num`, `str`, `bool` or a struct,
   nested structs included), and `return`/tail expressions. A call is lowered to
   one Scratch custom block plus printed `_vms` result cells or a result frame;
   without a return type it is a procedure. `return` is a real `control_stop`; a
   struct-returning call is a place, accepted in a `let`, `return`, or another
-  `fn`'s tail. Recursive `fn` definitions are rejected.
+  `fn`'s tail. A recursive `fn` that returns a value is rejected; a recursive
+  void `fn` is allowed when its body allocates no VMS cells (`let` or a `for`
+  counter), since every call would otherwise share one cell.
 * **An optimizer that runs** — `raven-opt` executes by default in `raven build`
   (`--no-optimize` disables it): constant folding, literal branches, boolean
   condition simplification, dead/empty control-flow removal, and inlining of

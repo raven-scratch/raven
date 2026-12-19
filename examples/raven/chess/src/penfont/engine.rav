@@ -118,7 +118,7 @@ pub const PF_SHEET_SAY_EM: num = 16;
 /// exports its public items and drops the rest, so a private one would be gone
 /// by the time another procedure in the same file called it.
 pub fn stroke_width(pf_em: num) -> num warp {
-    let pen: num = ceil(pf_em / FONT_ROWS);
+    let pen: num = ceil!(pf_em / FONT_ROWS);
     if pen < 1 {
         pen = 1;
     }
@@ -144,7 +144,7 @@ pub fn find_glyph(pf_key: str) -> num warp {
     let hi: num = font_chars.len();
     let hit: num = 0;
     repeat_until lo > hi || hit > 0 {
-        let mid: num = floor((lo + hi) / 2);
+        let mid: num = floor!((lo + hi) / 2);
         let probe: str = operators::join(PF_KEY, font_chars[mid]);
         if probe == want {
             hit = mid;
@@ -184,7 +184,7 @@ pub fn glyph_of(pf_text: str) -> num warp {
 
 /// Which sheet page a glyph is on.
 pub fn glyph_page(pf_g: num) -> num warp {
-    return floor((pf_g - 1) / PF_SHEET_CELLS) + 1;
+    return floor!((pf_g - 1) / PF_SHEET_CELLS) + 1;
 }
 
 /// How many pages the sheet has.
@@ -398,7 +398,7 @@ pub fn draw_sheet(pf_page: num, pf_mark: num, pf_note: str, pf_colour: str, pf_a
         let g: num = first + k;
         if g <= total {
             let cx: num = PF_SHEET_LEFT + 6 + (k % PF_COLS) * PF_CELL;
-            let cy: num = PF_SHEET_TOP - floor(k / PF_COLS) * PF_STEP;
+            let cy: num = PF_SHEET_TOP - floor!(k / PF_COLS) * PF_STEP;
             if g == pf_mark {
                 pen::set_pen_color_to_color(num(pf_accent));
             } else {

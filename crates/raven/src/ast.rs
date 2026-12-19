@@ -437,6 +437,9 @@ pub struct MacroParam {
     /// Written with a `$` in the source; the `$` is not part of the name.
     pub name: Ident,
     pub kind: MacroParamKind,
+    /// The value used when the caller omits this parameter. Only a trailing
+    /// `expr` parameter may have one.
+    pub default: Option<Expr>,
     pub span: Span,
 }
 

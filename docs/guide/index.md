@@ -36,7 +36,7 @@ The workspace contains five crates:
 | --- | --- |
 | `raven-scratch` | Scratch 3 data model: block catalog, `.sb3` container, deterministic identifiers, assets and diagnostics. |
 | `raven-asm` | raven-asm parser, compiler and CLI. |
-| `raven-opt` | Constant folding, branch simplification and block analysis for raven-asm projects. |
+| `raven-opt` | Constant folding, boolean/control-flow simplification, safe function/procedure inlining and block analysis for raven-asm projects. |
 | `raven` | raven parser, type checker, macro expander, lowering to raven-asm and CLI. |
 | `raven-re` | Scratch `.sb3` reader and raven-asm source generator. |
 

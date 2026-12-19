@@ -147,7 +147,7 @@ sprite "Board" {
     // ---------------------------------------------------------------------
 
     fn row_of(i: num) -> num warp {
-        floor((i - 1) / 9)
+        floor!((i - 1) / 9)
     }
 
     fn col_of(i: num) -> num warp {
@@ -191,11 +191,11 @@ sprite "Board" {
         cols.clear();
         boxes.clear();
         for i in 0..81 {
-            let r = floor(i / 9);
+            let r = floor!(i / 9);
             let c = i % 9;
             rows.push(r);
             cols.push(c);
-            boxes.push(floor(r / 3) * 3 + floor(c / 3));
+            boxes.push(floor!(r / 3) * 3 + floor!(c / 3));
         }
 
         units.clear();
@@ -210,10 +210,10 @@ sprite "Board" {
             }
         }
         for b in 0..9 {
-            let br = floor(b / 3);
+            let br = floor!(b / 3);
             let bc = b % 3;
             for k in 0..9 {
-                units.push((br * 3 + floor(k / 3)) * 9 + bc * 3 + (k % 3) + 1);
+                units.push((br * 3 + floor!(k / 3)) * 9 + bc * 3 + (k % 3) + 1);
             }
         }
 
@@ -313,7 +313,7 @@ sprite "Board" {
             for c in 0..9 {
                 let row = row_order[r + 1];
                 let col = col_order[c + 1];
-                solution.push(temp9[(row * 3 + floor(row / 3) + col) % 9 + 1]);
+                solution.push(temp9[(row * 3 + floor!(row / 3) + col) % 9 + 1]);
             }
         }
     }
@@ -701,7 +701,7 @@ sprite "Board" {
 
     fn win() warp {
         state = 2;
-        seconds = floor(sensing::timer());
+        seconds = floor!(sensing::timer());
         redraw();
     }
 

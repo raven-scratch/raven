@@ -41,6 +41,12 @@ accept metadata as Rust-style attributes (`#[center(x, y)]`,
 `#[sample_count(n)]`). Target and used-module assets install in a deterministic
 order, and duplicate asset names are errors.
 
+Attributes are declarative metadata, not macros, and are accepted only on
+`costume` and `sound`; there are no procedural attribute macros in 1.0. Macros
+are called with an explicit `!` (`twice!(21)`, `repeat_n!(5, { ... })`), may
+declare trailing defaults and be overloaded by disjoint arity, and a bare
+`name(...)` is never a macro call.
+
 Dropdowns are typed values too: fixed menus take variants such as `Key::Space`
 or `Sprite::MousePointer`; project-name menus take `Costume::from("idle")`,
 `Sound::from("beep")`, `Backdrop::from("sky")` or `Sprite::from("Player")`.

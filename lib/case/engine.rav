@@ -135,7 +135,7 @@ pub macro cs_fold($text: expr<str>, $key: ident) -> stmts {
         let c: str = operators::letter_of(i, t);
         k = operators::join(k, c);
         let code: num = 0;
-        cs_code(c, code);
+        cs_code!(c, code);
         if code > 0 {
             if code <= CS_UPPER {
                 k = operators::join(k, "U");
@@ -155,8 +155,8 @@ pub macro cs_same($a: expr<str>, $b: expr<str>, $same: ident) -> stmts {
     let y: str = $b;
     let ca: num = 0;
     let cb: num = 0;
-    cs_code(x, ca);
-    cs_code(y, cb);
+    cs_code!(x, ca);
+    cs_code!(y, cb);
     $same = x == y && ca == cb;
 }
 
@@ -172,8 +172,8 @@ pub macro cs_eq($a: expr<str>, $b: expr<str>, $same: ident) -> stmts {
     if $same {
         let ka: str = "";
         let kb: str = "";
-        cs_fold(x, ka);
-        cs_fold(y, kb);
+        cs_fold!(x, ka);
+        cs_fold!(y, kb);
         $same = ka == kb;
     }
 }
@@ -195,7 +195,7 @@ pub macro cs_find($text: expr<str>, $needle: expr<str>, $at: ident) -> stmts {
                 let ca: str = operators::letter_of(i + k - 1, t);
                 let cb: str = operators::letter_of(k, w);
                 let same: bool = false;
-                cs_same(ca, cb, same);
+                cs_same!(ca, cb, same);
                 if !same {
                     hit = 0;
                 }

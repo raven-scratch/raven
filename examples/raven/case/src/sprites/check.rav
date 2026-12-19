@@ -13,7 +13,7 @@ sprite "Check" {
         sensing::ask_and_wait("Type Raven");
         let given = sensing::answer();
         let exact = false;
-        cs_eq(given, "Raven", exact);
+        cs_eq!(given, "Raven", exact);
         if exact {
             looks::say_for_secs("exact — capital R, the rest lower", 3);
         } else {

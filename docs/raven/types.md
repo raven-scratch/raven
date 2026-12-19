@@ -76,9 +76,12 @@ Broadcast messages are stored in the project's broadcast table.
   It may shadow an outer local binding. Block-local `let` declarations are
   initialized whenever their block runs.
 - A `let` inside an `fn` is one cell per declaration, not a per-call frame.
-  Recursive `fn` definitions are rejected, so a call cannot re-enter itself.
-  Two scripts in the same target that call the same yielding `fn` concurrently
-  still share its cells; use parameters or top-level state when calls need
+  A recursive `fn` that returns a value is rejected, so a result frame cannot
+  re-enter itself. A recursive void `fn` is accepted only when it allocates no
+  VMS cells (`let` or a `for` counter), which would otherwise be shared by every
+  call. Two scripts in the same target that call the same yielding `fn`
+  concurrently still share its cells; use parameters or top-level state when
+  calls need
   separate storage.
 
 ## Values, containers and structs
@@ -154,7 +157,7 @@ place, so it must appear as a `let` initializer, a `return` value, or another
   field frame. The function stops with Scratch's stop-this-script block, and a
   call in an expression calls the generated operation and reads the cell (or
   copies the frame). `return;` is accepted only in a void `fn`; a value-returning
-  `fn` must return on every path. Recursive `fn` definitions are rejected.
+  `fn` must return on every path. A recursive `fn` that returns a value is rejected.
 - An `fn` may write `warp` after its parameters (and return type, when present)
   and before its body to enable Scratch's run-without-screen-refresh option.
   Without `warp` the generated custom block yields normally.

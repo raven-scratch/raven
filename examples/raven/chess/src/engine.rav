@@ -129,7 +129,7 @@ pub fn atc(c: num) -> num warp {
 }
 
 pub fn rank_of(m: num) -> num warp {
-    floor(m / 10) - 2
+    floor!(m / 10) - 2
 }
 
 pub fn file_of(m: num) -> num warp {
@@ -138,16 +138,16 @@ pub fn file_of(m: num) -> num warp {
 
 /// The 0..63 square of a mailbox cell, a1 = 0 and h8 = 63.
 pub fn sq64(m: num) -> num warp {
-    (floor(m / 10) - 2) * 8 + m % 10 - 1
+    (floor!(m / 10) - 2) * 8 + m % 10 - 1
 }
 
 /// What was on rank 1 is on rank 8.
 pub fn flip64(s: num) -> num warp {
-    (7 - floor(s / 8)) * 8 + s % 8
+    (7 - floor!(s / 8)) * 8 + s % 8
 }
 
 pub fn hasbit(value: num, bit: num) -> bool warp {
-    floor(value / bit) % 2 == 1
+    floor!(value / bit) % 2 == 1
 }
 
 pub fn mine(piece: num, who: num) -> bool warp {
@@ -229,7 +229,7 @@ pub fn setup() warp {
 /// The 120 cell mailbox with only its edge filled in.
 pub fn blank() warp {
     for m in 0..120 {
-        let row = floor(m / 10);
+        let row = floor!(m / 10);
         let col = m % 10;
         if row < 2 || row > 9 || col == 0 || col == 9 {
             board[atc(m)] = WALL;
@@ -785,7 +785,7 @@ pub fn block_b(k: num) -> num warp {
 /// where a compiler does its work. `load_bot` and `conv3` therefore call this
 /// and nothing more: the second is counted where the second is spent.
 pub fn clock_tick() warp {
-    let s = floor(sensing::timer() - t0);
+    let s = floor!(sensing::timer() - t0);
     if s != secs { secs = s; }
 }
 
@@ -807,31 +807,31 @@ pub fn load_bot(e: num) warp {
         for c in 0..outs {
             let gain = 1;
             if kind == 0 {
-                gain = botg[slot + c + 1] * (1 / sqrt(botsd[slot + c + 1] + 1e-5));
+                gain = botg[slot + c + 1] * (1 / sqrt!(botsd[slot + c + 1] + 1e-5));
                 b.push(bott[slot + c + 1] - gain * botm[slot + c + 1]);
             } else {
                 b.push(bott[slot + c + 1]);
             }
             gam[c + 1] = gain;
         }
-        for g in 0..ceil(count / 3) {
+        for g in 0..ceil!(count / 3) {
             let item = wq[pack + g + 1];
-            let rest = floor(item / 65536);
+            let rest = floor!(item / 65536);
             let q0 = item % 65536;
             let q1 = rest % 65536;
-            let q2 = floor(rest / 65536);
+            let q2 = floor!(rest / 65536);
             let i = g * 3;
             if i < count {
                 wi += 1;
-                w[wi] = (mn + (mx - mn) * q0 / 65535) * gam[floor(i / per) + 1];
+                w[wi] = (mn + (mx - mn) * q0 / 65535) * gam[floor!(i / per) + 1];
             }
             if i + 1 < count {
                 wi += 1;
-                w[wi] = (mn + (mx - mn) * q1 / 65535) * gam[floor((i + 1) / per) + 1];
+                w[wi] = (mn + (mx - mn) * q1 / 65535) * gam[floor!((i + 1) / per) + 1];
             }
             if i + 2 < count {
                 wi += 1;
-                w[wi] = (mn + (mx - mn) * q2 / 65535) * gam[floor((i + 2) / per) + 1];
+                w[wi] = (mn + (mx - mn) * q2 / 65535) * gam[floor!((i + 2) / per) + 1];
             }
         }
     }
@@ -953,7 +953,7 @@ pub fn block(k: num) warp {
         fc2[i + 1] = sum;
     }
     for c in 0..64 {
-        let gate = 1 / (1 + exp(0 - fc2[c + 1]));
+        let gate = 1 / (1 + exp!(0 - fc2[c + 1]));
         for r in 0..8 {
             for f in 0..8 {
                 let j = c * 100 + r * 10 + f + 12;
@@ -991,7 +991,7 @@ pub fn forward() warp {
     if wdl[3] > top { top = wdl[3]; }
     let total = 0;
     for i in 0..3 {
-        wdl[i + 1] = exp(wdl[i + 1] - top);
+        wdl[i + 1] = exp!(wdl[i + 1] - top);
         total += wdl[i + 1];
     }
     for i in 0..3 { wdl[i + 1] = wdl[i + 1] / total; }
@@ -1063,9 +1063,9 @@ pub fn move_score(i: num) -> num warp {
     // `cell_of_move` holds the conv cell itself, plane major over 64 squares, so
     // the plane is the high part and the square the low.
     let at = cell_of_move[j + 1];
-    let plane = floor(at / 64);
+    let plane = floor!(at / 64);
     let sq = at % 64;
-    return bufl2[plane * 100 + floor(sq / 8) * 10 + sq % 8 + 12];
+    return bufl2[plane * 100 + floor!(sq / 8) * 10 + sq % 8 + 12];
 }
 
 // ---------------------------------------------------------------------------

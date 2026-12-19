@@ -939,6 +939,7 @@ impl Parser<'_> {
         let name = self.expect_ident("a macro name")?;
         self.expect(P::LParen)?;
         let mut params = Vec::new();
+        let mut saw_default = false;
         if !self.at_punct(P::RParen) {
             loop {
                 let param_span = self.span();
@@ -961,9 +962,34 @@ impl Parser<'_> {
                     )
                 })?;
                 let kind = self.macro_param_kind()?;
+                let default = if self.eat(P::Eq) {
+                    if !matches!(kind, MacroParamKind::Expr(_)) {
+                        return Err(self
+                            .err(
+                                param_name.span,
+                                "only an `expr` macro parameter can have a default",
+                            )
+                            .note(
+                                "`ident` and `block` parameters are always supplied by the caller",
+                            ));
+                    }
+                    saw_default = true;
+                    Some(self.expr()?)
+                } else {
+                    if saw_default {
+                        return Err(self
+                            .err(
+                                param_span,
+                                "a macro parameter without a default cannot follow one with a default",
+                            )
+                            .note("put the defaulted parameters at the end of the list"));
+                    }
+                    None
+                };
                 params.push(MacroParam {
                     name: param_name,
                     kind,
+                    default,
                     span: param_span,
                 });
                 if !self.eat(P::Comma) {
@@ -1346,6 +1372,30 @@ impl Parser<'_> {
             segments,
         };
 
+        // `name!(…)`, `name![…]`, `name! { … }` — the explicit macro call.
+        if self.at_punct(P::Bang) {
+            if !callee.is_single() {
+                return Err(self
+                    .err(
+                        callee.span,
+                        "macros are called by name, not through a module path",
+                    )
+                    .note("import the macro with `use module::{name};` and write `name!(…)`"));
+            }
+            self.bump();
+            let (args, block) = self.macro_args(true)?;
+            if block {
+                self.eat(P::Semi);
+            } else {
+                self.expect(P::Semi)?;
+            }
+            return Ok(Stmt::Macro(MacroCall {
+                name: callee.last().clone(),
+                args,
+                span: start,
+            }));
+        }
+
         // The places inside the name this statement may write: `p.pos.x`,
         // `trail[1]`. A call never has one, so this is read before the
         // statement's own shape is known.
@@ -1514,6 +1564,53 @@ impl Parser<'_> {
             }
         }
         self.expect(P::RParen)?;
+        Ok(args)
+    }
+
+    /// The arguments of an explicit macro call, after its `!`.
+    ///
+    /// Parenthesized and bracketed argument lists hold expressions; a trailing
+    /// `{ … }` after either is the block argument of an `expr`/block macro. A
+    /// call written `name! { … }` has that block as its only argument. The
+    /// boolean says whether the call carried a block, so the caller knows
+    /// whether a closing semicolon is optional.
+    fn macro_args(&mut self, allow_block: bool) -> Result<(Vec<MacroArg>, bool)> {
+        if self.at_punct(P::LBrace) && allow_block {
+            let body = self.block()?;
+            return Ok((vec![MacroArg::Block(body)], true));
+        }
+        let mut args = if self.eat(P::LParen) {
+            self.macro_expr_args(P::RParen)?
+        } else if self.eat(P::LBracket) {
+            self.macro_expr_args(P::RBracket)?
+        } else {
+            return Err(self
+                .err(
+                    self.span(),
+                    "expected the arguments of a macro call after `!`",
+                )
+                .note("write `name!(…)`, `name![…]` or `name! { … }`"));
+        };
+        let mut block = false;
+        if allow_block && self.at_punct(P::LBrace) {
+            args.push(MacroArg::Block(self.block()?));
+            block = true;
+        }
+        Ok((args, block))
+    }
+
+    /// Comma-separated macro arguments up to `close`, which is consumed.
+    fn macro_expr_args(&mut self, close: P) -> Result<Vec<MacroArg>> {
+        let mut args = Vec::new();
+        if !self.at_punct(close) {
+            loop {
+                args.push(MacroArg::Expr(self.expr()?));
+                if !self.eat(P::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect(close)?;
         Ok(args)
     }
 
@@ -1799,6 +1896,25 @@ impl Parser<'_> {
                     segments.push(self.expect_segment()?);
                 }
                 let path = Path { span, segments };
+                if self.at_punct(P::Bang) {
+                    if !path.is_single() {
+                        return Err(self
+                            .err(
+                                path.span,
+                                "macros are called by name, not through a module path",
+                            )
+                            .note(
+                                "import the macro with `use module::{name};` and write `name!(…)`",
+                            ));
+                    }
+                    self.bump();
+                    let (args, _) = self.macro_args(false)?;
+                    return Ok(Expr::Macro(MacroCall {
+                        name: path.last().clone(),
+                        args,
+                        span,
+                    }));
+                }
                 if self.at_punct(P::LParen) {
                     let args = self.args()?;
                     Ok(Expr::Call(CallExpr {

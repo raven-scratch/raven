@@ -1594,9 +1594,9 @@ fn a_macro_cycle_names_the_whole_chain() {
     let project = Project::new("macro-cycle").sprite(
         "A",
         r#"sprite "A" {
-            macro a() -> stmts { b(); }
-            macro b() -> stmts { a(); }
-            on flag_clicked { a(); }
+            macro a() -> stmts { b!(); }
+            macro b() -> stmts { a!(); }
+            on flag_clicked { a!(); }
         }"#,
     );
     let rendered = project.expect_error().render();
@@ -1608,8 +1608,8 @@ fn a_self_recursive_macro_is_still_a_cycle() {
     let project = Project::new("macro-self-cycle").sprite(
         "A",
         r#"sprite "A" {
-            macro again() -> stmts { again(); }
-            on flag_clicked { again(); }
+            macro again() -> stmts { again!(); }
+            on flag_clicked { again!(); }
         }"#,
     );
     let rendered = project.expect_error().render();
@@ -1700,7 +1700,7 @@ fn a_macro_result_type_is_checked() {
         "A",
         r#"sprite "A" {
             macro bad() -> num { "text" }
-            on flag_clicked { looks::say(bad()); }
+            on flag_clicked { looks::say(bad!()); }
         }"#,
     );
     expect_error_contains(
@@ -1778,10 +1778,124 @@ fn two_user_macros_of_the_same_name_are_a_duplicate() {
         r#"sprite "A" {
             macro m() -> stmts { }
             macro m() -> stmts { }
-            on flag_clicked { m(); }
+            on flag_clicked { m!(); }
         }"#,
     );
     expect_error_contains(&project, "declared as a macro more than once");
+}
+
+#[test]
+fn macros_with_different_arities_overload() {
+    let project = Project::new("macro-overload").sprite(
+        "A",
+        r#"sprite "A" {
+            macro mark() -> stmts { looks::say("none"); }
+            macro mark($x: expr<num>) -> stmts { looks::say($x); }
+            on flag_clicked { mark!(); mark!(7); }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("looks_say(\"none\")"), "{asm}");
+    assert!(asm.contains("looks_say(7)"), "{asm}");
+}
+
+#[test]
+fn overlapping_macro_overloads_are_rejected() {
+    let project = Project::new("macro-overlap").sprite(
+        "A",
+        r#"sprite "A" {
+            macro mark($a: expr<num>) -> stmts { }
+            macro mark($a: expr<num>, $b: expr<num> = 1) -> stmts { }
+            on flag_clicked { mark!(1); }
+        }"#,
+    );
+    let rendered = project.expect_error().render();
+    assert!(
+        rendered.contains("declared as a macro more than once"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("the new overload is"), "{rendered}");
+}
+
+#[test]
+fn macro_defaults_fill_the_omitted_arguments_in_order() {
+    let project = Project::new("macro-defaults").sprite(
+        "A",
+        r#"sprite "A" {
+            macro bump($x: expr<num>, $by: expr<num> = 1) -> num { $x + $by }
+            macro next($a: expr<num>, $b: expr<num> = $a * 2) -> num { $b }
+            on flag_clicked {
+                looks::say(bump!(4));
+                looks::say(bump!(4, 3));
+                looks::say(next!(4));
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("operator_add(4, 1)"), "{asm}");
+    assert!(asm.contains("operator_add(4, 3)"), "{asm}");
+    assert!(
+        asm.contains("operator_multiply(4, 2)"),
+        "a default references an earlier parameter: {asm}"
+    );
+}
+
+#[test]
+fn macro_defaults_must_trail_and_only_annotate_expressions() {
+    let trailing = Project::new("macro-default-order").sprite(
+        "A",
+        r#"sprite "A" {
+            macro mark($a: expr<num> = 1, $b: expr<num>) -> stmts { }
+            on flag_clicked { mark!(1, 2); }
+        }"#,
+    );
+    let rendered = trailing.expect_error().render();
+    assert!(rendered.contains("default"), "{rendered}");
+
+    let block = Project::new("macro-default-block").sprite(
+        "A",
+        r#"sprite "A" {
+            macro mark($body: block = 1) -> stmts { $body; }
+            on flag_clicked { mark! { } }
+        }"#,
+    );
+    let rendered = block.expect_error().render();
+    assert!(rendered.contains("default"), "{rendered}");
+}
+
+#[test]
+fn a_macro_must_be_called_with_a_bang() {
+    let project = Project::new("macro-bare-call").sprite(
+        "A",
+        r#"sprite "A" {
+            macro mark() -> stmts { looks::say("yes"); }
+            on flag_clicked { mark(); }
+        }"#,
+    );
+    let rendered = project.expect_error().render();
+    assert!(
+        rendered.contains("macros are called with `!`"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("mark!(…)"), "{rendered}");
+}
+
+#[test]
+fn explicit_macro_calls_accept_brackets_and_a_trailing_block() {
+    let project = Project::new("macro-bangs").sprite(
+        "A",
+        r#"sprite "A" {
+            macro run($body: block) -> stmts { $body; }
+            macro twice($x: expr<num>) -> num { $x + $x }
+            on flag_clicked {
+                run! { looks::say("hi"); }
+                looks::say(twice![2]);
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("looks_say(\"hi\")"), "{asm}");
+    assert!(asm.contains("operator_add(2, 2)"), "{asm}");
 }
 
 #[test]
@@ -1793,7 +1907,7 @@ fn a_macro_temporary_beside_a_parameter_is_renamed() {
                 let x: num = 0;
                 x += $x;
             }
-            on flag_clicked { m(1); }
+            on flag_clicked { m!(1); }
         }"#,
     );
     let asm = project.expand();
@@ -1816,7 +1930,7 @@ fn an_unsubstituted_parameter_is_a_clear_error() {
         "A",
         r#"sprite "A" {
             macro m() -> stmts { let $x: num = 0; }
-            on flag_clicked { m(); }
+            on flag_clicked { m!(); }
         }"#,
     );
     expect_error_contains(&project, "is a macro parameter with no value");
@@ -2371,7 +2485,7 @@ fn a_list_a_macro_pushes_to_is_growable() {
         r#"sprite "A" {
             let xs: list<num> = [];
             macro add_one() -> stmts { xs.push(1); }
-            on flag_clicked { add_one(); }
+            on flag_clicked { add_one!(); }
         }"#,
     );
     let asm = project.expand();
@@ -3137,16 +3251,16 @@ fn the_case_library_expands_inside_a_proc_and_a_script() {
                     let code = 0;
                     let key = "";
                     let at = 0;
-                    cs_code("A", code);
-                    cs_fold(t, key);
-                    cs_find(t, "a", at);
+                    cs_code!("A", code);
+                    cs_fold!(t, key);
+                    cs_find!(t, "a", at);
                     return code + at + operators::length(key);
                 }
 
                 on flag_clicked {
                     let same = false;
-                    cs_same("a", "A", same);
-                    cs_eq("a", "A", same);
+                    cs_same!("a", "A", same);
+                    cs_eq!("a", "A", same);
                     n = scan("Raven");
                 }
             }"#,
@@ -3439,7 +3553,7 @@ fn ownership_is_per_block_and_shadowing_starts_fresh() {
                 }
                 looks::say(b.x);
                 let i = 0;
-                while_loop(i < 1) {
+                while_loop!(i < 1) {
                     let f: Point = shared;
                     looks::say(f.x);
                     i = i + 1;

@@ -1995,7 +1995,7 @@ sprite "Board" {
     }
 
     fn screen_row(m: num) -> num warp {
-        let r = floor(m / 10) - 2;
+        let r = floor!(m / 10) - 2;
         if flipped == 1 { r = 7 - r; }
         return r;
     }
@@ -2003,7 +2003,7 @@ sprite "Board" {
     /// Where a square's centre is, without turning the board round.
     fn raw_x(m: num) -> num warp { col_x(m % 10 - 1) }
 
-    fn raw_y(m: num) -> num warp { row_y(floor(m / 10) - 2) }
+    fn raw_y(m: num) -> num warp { row_y(floor!(m / 10) - 2) }
 
     /// Where a square's centre is, as the board is drawn.
     fn home_x(m: num) -> num warp {
@@ -2131,10 +2131,10 @@ sprite "Board" {
     /// its rows and columns are screen ones and the square they name is whatever
     /// `screen_cell` says: with the board turned round they are not the same.
     fn repaint_box(x: num, y: num) warp {
-        let c0 = floor((x - SQUARE / 2 - EDGE_X) / SQUARE);
-        let c1 = floor((x + SQUARE / 2 - EDGE_X - 0.001) / SQUARE);
-        let r0 = floor((y - SQUARE / 2 - EDGE_Y) / SQUARE);
-        let r1 = floor((y + SQUARE / 2 - EDGE_Y - 0.001) / SQUARE);
+        let c0 = floor!((x - SQUARE / 2 - EDGE_X) / SQUARE);
+        let c1 = floor!((x + SQUARE / 2 - EDGE_X - 0.001) / SQUARE);
+        let r0 = floor!((y - SQUARE / 2 - EDGE_Y) / SQUARE);
+        let r1 = floor!((y + SQUARE / 2 - EDGE_Y - 0.001) / SQUARE);
         if c0 < 0 { c0 = 0; }
         if r0 < 0 { r0 = 0; }
         if c1 > 7 { c1 = 7; }
@@ -2316,9 +2316,9 @@ sprite "Board" {
         apx = atx;
         apy = aty;
 
-        let critical = sqrt(4 * k2 + k1 * k1) - k1;
+        let critical = sqrt!(4 * k2 + k1 * k1) - k1;
         if critical < 0.0005 { critical = 0.0005; }
-        let steps = ceil(span / critical);
+        let steps = ceil!(span / critical);
         if steps < 1 { steps = 1; }
         if steps > 8 { steps = 8; }
         let dt = span / steps;
@@ -2328,8 +2328,8 @@ sprite "Board" {
             avy += dt * (aty + k3 * yd - ay - k1 * avy) / k2;
             ay += dt * avy;
         }
-        if adrag == 0 && abs(atx - ax) < 0.5 && abs(aty - ay) < 0.5 {
-            if abs(avx) < 4 && abs(avy) < 4 {
+        if adrag == 0 && abs!(atx - ax) < 0.5 && abs!(aty - ay) < 0.5 {
+            if abs!(avx) < 4 && abs!(avy) < 4 {
                 ax = atx;
                 ay = aty;
                 avx = 0;
@@ -2358,8 +2358,8 @@ sprite "Board" {
         let xd = (etarget - eprev) / span;
         eprev = etarget;
 
-        let critical = sqrt(4 * k2 + k1 * k1) - k1;
-        let steps = ceil(span / critical);
+        let critical = sqrt!(4 * k2 + k1 * k1) - k1;
+        let steps = ceil!(span / critical);
         if steps < 1 { steps = 1; }
         if steps > 8 { steps = 8; }
         let dt = span / steps;
@@ -2367,7 +2367,7 @@ sprite "Board" {
             evv += dt * (etarget - eshare - k1 * evv) / k2;
             eshare += dt * evv;
         }
-        if abs(etarget - eshare) < 0.002 && abs(evv) < 0.03 {
+        if abs!(etarget - eshare) < 0.002 && abs!(evv) < 0.03 {
             eshare = etarget;
             evv = 0;
             eon = 0;
@@ -2636,7 +2636,7 @@ sprite "Board" {
     fn cell_at(x: num, y: num) -> num warp {
         if x < EDGE_X || x >= EDGE_X + 8 * SQUARE { return 0; }
         if y < EDGE_Y || y >= EDGE_Y + 8 * SQUARE { return 0; }
-        return screen_cell(floor((y - EDGE_Y) / SQUARE), floor((x - EDGE_X) / SQUARE));
+        return screen_cell(floor!((y - EDGE_Y) / SQUARE), floor!((x - EDGE_X) / SQUARE));
     }
 
     /// Pick a piece up: it starts following the pointer from where it stands.
@@ -2666,7 +2666,7 @@ sprite "Board" {
         let col = screen_col(promosq);
         if x < LEFT + col * SQUARE - SQUARE / 2 { return; }
         if x >= LEFT + col * SQUARE + SQUARE / 2 { return; }
-        let row = floor((y - EDGE_Y) / SQUARE);
+        let row = floor!((y - EDGE_Y) / SQUARE);
         if row < base || row >= base + 4 { return; }
         // The strip is drawn queen first, so the row picked is the kind in the
         // same order down the four legal promotion moves.
@@ -2726,7 +2726,7 @@ sprite "Board" {
         }
         for i in 0..SET_N {
             let col = i % S_COLS;
-            let row = floor(i / S_COLS);
+            let row = floor!(i / S_COLS);
             if in_box(x, y, S_GRID_X + col * S_STEP, S_GRID_Y - row * S_STEP, S_HALF, S_HALF) {
                 if pset != i {
                     pset = i;

@@ -49,7 +49,7 @@ Scratch VM and runs it. It needs a checkout of Scratch's `scratch-vm`.
 These points are useful when generating raven code:
 
 - Standard-library calls use their module name, for example
-  `motion::move_steps(10)`. Project-defined procedures, functions, macros and
+  `motion::move_steps(10)`. Project-defined functions, macros and
   constants are called by bare name after `use`.
 - `let` is the only variable declaration keyword. At the top level of a target
   or module it declares persistent VMS state and requires an initializer;
@@ -64,8 +64,18 @@ These points are useful when generating raven code:
   cell layout.
 - One raven-asm statement corresponds to one Scratch block. raven constructs
   that need multiple blocks are lowered to raven-asm, which `raven expand` shows.
-- Macros are expanded at compile time and stop at the documented depth limit of
-  32. A `for` inside another `for` is allowed.
+- Macros are called with `!` (`twice!(21)`, `repeat_n!(5, { ... })`) and
+  expanded at compile time; bare `name(...)` is only for functions and standard
+  blocks. Macro parameters may have trailing defaults and macros may be
+  overloaded by arity; expansion stops at the documented depth limit of 32. A
+  `for` inside another `for` is allowed.
+- Dropdowns are typed values. Fixed menus take variants such as
+  `Key::Space` or `Sprite::MousePointer`; project-name menus take
+  `Costume::from("idle")`, `Sound::from("beep")`, `Backdrop::from("sky")` or
+  `Sprite::from("Player")`, with raw strings rejected. Asset metadata is
+  written as attributes (`#[center(x, y)]`, `#[bitmap_resolution(n)]`,
+  `#[format("wav")]`, `#[rate(n)]`, `#[sample_count(n)]`) before `costume` or
+  `sound`; attributes are metadata, not macros.
 - `&&` and `||` evaluate both operands, as Scratch's `and` and `or` blocks do.
   Comparisons do not chain.
 - List, map and struct values are owned places: declare them with `let` and the
@@ -83,7 +93,8 @@ These points are useful when generating raven code:
 - `warp` is written after the parameters/return type and before the body; it
   maps to Scratch's run-without-screen-refresh option and is off by default.
 - `return value;` belongs only to non-void `fn`; void functions accept `return;`.
-  Recursive `fn` definitions are rejected.
+  A recursive `fn` that returns a value is rejected; a recursive void `fn` is
+  accepted only when it allocates no VMS cells in its body.
 
 ## Editing the compiler
 

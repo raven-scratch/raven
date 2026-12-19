@@ -33,7 +33,8 @@ sprite "Player" {
 - **Typed declarations and constants.** `let` is the one variable declaration
   keyword; `const` holds compile-time literals. Top-level `let` declarations are
   target-wide, and `pub let` shares one declaration across targets. Types are
-  `num`, `str`, `bool`, `list<T>`, `map<K, V>` and user-defined `struct` types.
+  `num`, `str`, `bool`, `list<T>`, `map<K, V>`, the typed dropdown values such
+  as `Key`, `Costume` and `Sprite`, and user-defined `struct` types.
 - **Green-flag initialization.** Top-level `let` initializers run once in a
   generated stage bootstrap before user `on flag_clicked` scripts, which are
   started by an internal broadcast after initialization.
@@ -49,12 +50,21 @@ sprite "Player" {
   `sound "name" = "path";` form and take metadata as Rust-style attributes:
   `#[center(x, y)]`, `#[bitmap_resolution(n)]`, `#[format("wav")]`, `#[rate(n)]`,
   `#[sample_count(n)]`. Assets are installed in a fixed order (the target's own
-  declarations, then used modules depth-first), and duplicate names are errors.
+  declarations, then used modules depth-first). Attributes are metadata, not
+  macros, and are rejected on other declarations. Duplicate asset names are
+  errors.
 - **Modules.** Files under `src/` can declare `pub` items and be imported with
   `use`. Modules hold macros, functions, constants, structs and shared
   state.
-- **Compile-time macros.** `macro` expands at compile time with typed parameters,
-  hygiene and termination checks.
+- **Compile-time macros.** `macro` is called explicitly with `!`, expands at
+  compile time with typed parameters, hygiene and termination checks, supports
+  trailing expression defaults and arity overloads, and is never invoked by a
+  bare `name(...)`.
+- **Typed dropdowns.** Scratch menus are typed values: fixed menus take variants
+  (`Key::Space`, `Sprite::MousePointer`), project-name menus take
+  `Costume::from("idle")`, `Sound::from("beep")`, `Backdrop::from("sky")` or
+  `Sprite::from("Player")`, and raw strings are rejected. Computed values are
+  accepted only where Scratch accepts reporters.
 - **Structured data.** Lists and maps support indexing and mutation. Structs
   compose scalar fields and nested structs.
 - **Storage model.** Program state is kept in a fixed number of stage lists

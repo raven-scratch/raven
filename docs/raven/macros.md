@@ -23,19 +23,62 @@ macro repeat_n($n: expr<num>, $body: block) -> stmts {
         count -= 1;
     }
 }
+
+macro tile($x: expr<num>, $y: expr<num> = 0) -> Point { Point { x: $x, y: $y } }
 ```
+
+Macros are called explicitly with `!`:
+
+```rav
+let doubled = twice!(21);
+let p = tile!(3);
+let q = tile!(3, 4);
+repeat_n!(5, {
+    motion::change_x_by(1);
+});
+```
+
+A call is written `name!(args)`, `name![args]`, or, for a statement macro whose
+only argument is a block, `name! { ... }`. A statement macro that takes a block
+argument after ordinary arguments writes it as `name!(args) { ... }`; an
+expression macro never takes a block. A closing semicolon is required for
+expression calls, and optional after a trailing block.
 
 Parameters are `expr<T>`, `ident` or `block`. An `expr` parameter is an
 expression of the declared type, an `ident` parameter substitutes a name and a
-`block` parameter substitutes statements. The return declaration is optional and
-names an expression type (`type`, `bool`, `num`, `str`) or `stmts` for a
-statement expansion.
+`block` parameter substitutes statements. The return declaration names an
+expression type (`type`, `bool`, `num`, `str`, …) or `stmts` for a statement
+expansion. A trailing `expr` parameter may have a default (`$y: expr<num> = 0`);
+defaults are substituted at the call site with the earlier arguments in scope.
+
+Macros may be overloaded by arity: two declarations with the same name are
+allowed when their accepted argument counts do not overlap. A declaration with
+defaults accepts every count from its required parameters to its total
+parameters, so another overload may not claim any of those counts; two
+overloads that accept the same arity are a compile error. Overloads are resolved
+by argument count, not by argument type; `expr<T>` annotations are still checked
+when the selected expansion substitutes them.
 
 Macro-introduced names are hygienic: each expansion gets fresh VMS cells, so the
 expansion does not capture caller names and two expansions do not collide. An
 `ident` parameter uses the caller's name. Expression parameters are substituted
 at each use; an expression argument used more than once across statements must be
 pure, so effectful expressions are not evaluated multiple times.
+
+A bare `name(...)` call is not a macro call. It is parsed as a function or
+standard-library call, so an old macro invocation is diagnosed with the missing
+`!`.
+
+## Attributes and macros
+
+`#[...]` is a declarative, compile-time annotation with no run-time blocks. In
+1.0 the only attributes are the metadata attributes on `costume` and `sound`
+declarations (`#[center(x, y)]`, `#[bitmap_resolution(n)]`, `#[format("wav")]`,
+`#[rate(n)]`, `#[sample_count(n)]`); see [syntax](syntax.md). Attributes are not
+macros. A procedural attribute macro that rewrote the item it is attached to is
+not part of raven 1.0: attributes describe metadata, while code generation is
+spelled with `!` macro calls. The parser rejects an attribute on any other item,
+so an attribute can never silently change the meaning of a function or script.
 
 ## `fn`
 
@@ -62,8 +105,10 @@ normal Scratch yielding; `warp` before the body turns on
 run-without-screen-refresh. Each call compiles to a Scratch custom-block call,
 with result cells or a result frame in `_vms`; `raven expand` shows that
 lowering, and `raven-opt` may replace a safe call with its body when that does
-not make the program larger. Recursive `fn` definitions are rejected because
-the result cells are fixed per declaration. See [types](/raven/types) for
+not make the program larger. A recursive `fn` with a return type is rejected
+because its result cell is fixed per declaration; a recursive void `fn` is
+accepted only when it allocates no VMS cells (`let` or a `for` counter), because
+those cells would be shared by every call. See [types](/raven/types) for
 details.
 
 ## Expansion rules
@@ -71,7 +116,8 @@ details.
 Macro definitions form a call graph. The graph must be acyclic and expansion is
 limited to 32 nested expansions. Macros can expand inside other macro bodies,
 including a `for` inside another `for`; each nested call is another step in the
-expansion.
+expansion. Overloads are checked independently and must not create a cycle in
+any selected expansion.
 
 The prelude defines:
 
@@ -79,7 +125,7 @@ The prelude defines:
 - `while cond { ... }` → `repeat_until !cond`
 - `for i in a..b` and `for i in a..=b` → counted `repeat_until` with a VMS counter
 - `for x in items` → index walk over a list name
-- `abs`, `floor`, `ceil`, `sqrt`, `ln`, `log10`, `exp`, `pow10` → one
+- `abs!`, `floor!`, `ceil!`, `sqrt!`, `ln!`, `log10!`, `exp!`, `pow10!` → one
   `operators::mathop` block each
 
 Prelude names are ordinary visible names and a project may shadow them. The full
