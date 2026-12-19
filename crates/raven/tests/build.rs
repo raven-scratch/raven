@@ -1254,7 +1254,7 @@ fn a_let_shadows_and_the_outer_binding_returns() {
 }
 
 #[test]
-fn a_for_counter_is_readable_after_the_loop() {
+fn a_for_counter_is_scoped_to_the_loop() {
     let project = Project::new("for-after").sprite(
         "A",
         r#"sprite "A" {
@@ -1264,21 +1264,11 @@ fn a_for_counter_is_readable_after_the_loop() {
             }
         }"#,
     );
-    let asm = project.expand();
-    assert!(asm.contains("global list _vms = [\"\"]"), "{asm}");
-    assert!(
-        asm.contains("data_replaceitemoflist(1, \"_vms\", 0)"),
-        "{asm}"
-    );
-    assert!(
-        asm.contains("looks_say(data_itemoflist(1, \"_vms\"))"),
-        "{asm}"
-    );
-    assert!(!asm.contains("_stack"), "{asm}");
+    expect_error_contains(&project, "cannot find `i`");
 }
 
 #[test]
-fn a_for_bound_is_re_evaluated_each_iteration() {
+fn a_for_bound_is_evaluated_once() {
     let project = Project::new("for-bound").sprite(
         "A",
         r#"sprite "A" {
@@ -1293,16 +1283,23 @@ fn a_for_bound_is_re_evaluated_each_iteration() {
         asm.contains("control_repeat_until(operator_not(operator_lt("),
         "{asm}"
     );
-    // The bound is read inside the loop's condition, not hoisted above it. The
-    // length is the handle's own cell, read once.
-    assert_eq!(
-        asm.matches("data_itemoflist(2, \"_vms\")").count(),
-        1,
-        "{asm}"
-    );
+    // Both ends of the range are evaluated into cells before the first turn,
+    // so the loop tests the same bound every time.
     let loop_at = asm.find("control_repeat_until(").expect("the loop");
-    let bound_at = asm.find("data_itemoflist(2, \"_vms\")").expect("the bound");
-    assert!(bound_at > loop_at, "the bound is re-read each turn: {asm}");
+    let bound_at = asm
+        .find("data_replaceitemoflist(5, \"_vms\", data_itemoflist(2, \"_vms\"))")
+        .expect("the bound is stored once");
+    assert!(
+        bound_at < loop_at,
+        "the bound is stored before the loop: {asm}"
+    );
+    assert_eq!(
+        asm[loop_at..]
+            .matches("data_itemoflist(2, \"_vms\")")
+            .count(),
+        0,
+        "the bound is not re-read each turn: {asm}"
+    );
 }
 
 #[test]
@@ -1658,10 +1655,14 @@ fn a_for_can_run_an_inclusive_range() {
         }"#,
     );
     let asm = project.expand();
-    // `..=` reaches past its end, so the test is `>` rather than `>=`; the
-    // project-wide `total` is cell 1 and the loop counter is cell 2.
+    // `..=` binds the end in cell 3 and repeats until the counter is past it.
+    // The project-wide `total` is cell 1 and the loop counter is cell 2.
     assert!(
-        asm.contains("operator_gt(data_itemoflist(2, \"_vms\"), 3)"),
+        asm.contains("data_replaceitemoflist(3, \"_vms\", 3)"),
+        "{asm}"
+    );
+    assert!(
+        asm.contains("control_repeat_until(operator_gt(data_itemoflist(2, \"_vms\"), data_itemoflist(3, \"_vms\")))"),
         "{asm}"
     );
 }
@@ -1734,15 +1735,18 @@ fn a_zero_based_for_eaches_from_zero() {
             }"#,
     );
     let asm = project.expand();
-    // The cursor starts at 0 and stops when it reaches the length (`>=`),
-    // rather than starting at 1 and stopping past it (`>`).
+    // The cursor is the container's own 1-based address even in a 0-based
+    // project; the user-visible index base only applies where the program
+    // writes an index.
     assert!(
-        asm.contains("data_replaceitemoflist(7, \"_vms\", 0)"),
-        "the cursor starts at zero: {asm}"
+        asm.contains("data_replaceitemoflist(7, \"_vms\", 1)"),
+        "the internal cursor starts at one: {asm}"
     );
     assert!(
-        !asm.contains("operator_gt(data_itemoflist(7, \"_vms\"), data_itemoflist(2, \"_vms\"))"),
-        "the stopping test is no longer the 1-based `cursor > length`: {asm}"
+        asm.contains(
+            "control_repeat_until(operator_not(operator_gt(data_itemoflist(7, \"_vms\"), data_itemoflist(2, \"_vms\"))))"
+        ),
+        "the loop walks until the internal cursor passes the length: {asm}"
     );
 }
 
@@ -2400,6 +2404,221 @@ fn a_map_is_one_list_of_alternating_keys_and_values() {
     // `remove` removes the key and the value that follows it.
     assert!(asm.matches("__vh_remove(1,").count() >= 2, "{asm}");
     let _ = project.build();
+}
+
+#[test]
+fn a_for_loop_walks_a_map_as_key_and_value_pairs() {
+    let project = Project::new("for-map").sprite(
+        "A",
+        r#"sprite "A" {
+            let scores: map<str, num> = [];
+            on flag_clicked {
+                for key, value in scores {
+                    looks::say(key);
+                    looks::say(f"{value}");
+                }
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("control_repeat_until("), "{asm}");
+    assert!(asm.contains(", 2)"), "the cursor advances by a pair: {asm}");
+    assert!(
+        asm.contains("operator_add(data_itemoflist(4, \"_vms\"), 1)"),
+        "the value is the cell after the key: {asm}"
+    );
+    assert!(asm.matches("looks_say(").count() == 2, "{asm}");
+}
+
+#[test]
+fn a_for_loop_shadows_and_restores_an_outer_binding() {
+    let project = Project::new("for-shadow").sprite(
+        "A",
+        r#"sprite "A" {
+            let i: num = 7;
+            on flag_clicked {
+                for i in 0..3 {
+                    i = 99;
+                }
+                looks::say(i);
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(
+        asm.contains("looks_say(data_itemoflist(1, \"_vms\"))"),
+        "the outer binding is still the one the script reads: {asm}"
+    );
+}
+
+#[test]
+fn a_for_loop_refuses_to_change_the_place_it_is_walking() {
+    let project = Project::new("for-borrow-list").sprite(
+        "A",
+        r#"sprite "A" {
+            let xs: list<num> = [1, 2];
+            on flag_clicked {
+                for x in xs {
+                    xs.push(x);
+                }
+            }
+        }"#,
+    );
+    expect_error_contains(
+        &project,
+        "cannot be changed while this `for` loop is walking it",
+    );
+}
+
+#[test]
+fn a_map_loop_refuses_a_write_to_the_map() {
+    let project = Project::new("for-borrow-map").sprite(
+        "A",
+        r#"sprite "A" {
+            let scores: map<str, num> = [];
+            on flag_clicked {
+                for key, value in scores {
+                    scores.remove(key);
+                }
+            }
+        }"#,
+    );
+    expect_error_contains(
+        &project,
+        "cannot be changed while this `for` loop is walking it",
+    );
+}
+
+#[test]
+fn a_for_loop_refuses_a_function_that_changes_the_walked_container() {
+    let project = Project::new("for-borrow-fn").sprite(
+        "A",
+        r#"sprite "A" {
+            let xs: list<num> = [1, 2];
+            let scores: map<str, num> = [];
+            fn add() { xs.push(1); }
+            fn drop(key: str) { scores.remove(key); }
+            on flag_clicked {
+                for x in xs { add(); }
+                for key, value in scores { drop(key); }
+            }
+        }"#,
+    );
+    let rendered = project.expect_error().render();
+    assert!(
+        rendered.contains("can change `xs` while this `for` loop is walking it"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn a_map_loop_refuses_a_function_that_changes_the_map() {
+    let project = Project::new("for-borrow-map-fn").sprite(
+        "A",
+        r#"sprite "A" {
+            let scores: map<str, num> = [];
+            fn drop(key: str) { scores.remove(key); }
+            on flag_clicked {
+                for key, value in scores { drop(key); }
+            }
+        }"#,
+    );
+    expect_error_contains(
+        &project,
+        "can change `scores` while this `for` loop is walking it",
+    );
+}
+
+#[test]
+fn a_for_loop_refuses_a_transitive_writer_and_a_macro_writer() {
+    let project = Project::new("for-borrow-transitive").sprite(
+        "A",
+        r#"sprite "A" {
+            let xs: list<num> = [1, 2];
+            macro grow() -> stmts { xs.push(1); }
+            fn add() { grow!(); }
+            fn bump() { add(); }
+            on flag_clicked {
+                for x in xs { bump(); }
+            }
+        }"#,
+    );
+    expect_error_contains(
+        &project,
+        "can change `xs` while this `for` loop is walking it",
+    );
+}
+
+#[test]
+fn a_for_loop_allows_a_function_that_only_reads_the_walked_container() {
+    let project = Project::new("for-borrow-reader").sprite(
+        "A",
+        r#"sprite "A" {
+            let xs: list<num> = [1, 2];
+            fn total() -> num { return xs.len(); }
+            on flag_clicked {
+                for x in xs { looks::say(total()); }
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("looks_say"), "{asm}");
+}
+
+#[test]
+fn list_methods_change_and_extend_the_run() {
+    let project = Project::new("list-methods").sprite(
+        "A",
+        r#"sprite "A" {
+            let xs: list<num> = [1, 2, 3];
+            let more: list<num> = [4];
+            on flag_clicked {
+                xs.set(1, 9);
+                xs.reverse();
+                xs.extend(more);
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("9"), "{asm}");
+    assert!(asm.matches("control_repeat_until").count() >= 2, "{asm}");
+    assert!(
+        asm.contains("__vh_push("),
+        "extend pushes onto the run: {asm}"
+    );
+    assert!(!asm.contains("for_each"), "{asm}");
+}
+
+#[test]
+fn a_map_get_or_reports_the_fallback_without_writing() {
+    let project = Project::new("map-get-or").sprite(
+        "A",
+        r#"sprite "A" {
+            let scores: map<str, num> = [];
+            on flag_clicked {
+                let n = scores.get_or("a", 0);
+                looks::say(n);
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("control_if(operator_gt("), "{asm}");
+    assert!(asm.contains("looks_say("), "{asm}");
+}
+
+#[test]
+fn a_map_get_or_checks_the_fallback_type() {
+    let project = Project::new("map-get-or-type").sprite(
+        "A",
+        r#"sprite "A" {
+            let scores: map<str, num> = [];
+            on flag_clicked {
+                let n = scores.get_or("a", "none");
+                looks::say(n);
+            }
+        }"#,
+    );
+    expect_error_contains(&project, "the fallback value");
 }
 
 #[test]

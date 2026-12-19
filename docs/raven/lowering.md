@@ -58,15 +58,16 @@ hats and started by that script after initialization.
 | `x.y` | item of `_vms` at a constant field offset |
 | `x[i]` | `item (i) of x` (1 block when the index is constant, 2 otherwise) |
 | `l[i] = e` | ensure capacity if needed, then `replace item (i)` |
-| `l.push(v)` / `pop` / `insert` / `remove` | call to a shared helper plus the list block; these are statements |
-| map `get`/`set`/`remove`/`has` | key scan helpers and list access; `get` on a missing key is `""` |
+| `l.push(v)` / `pop` / `insert` / `remove` / `set` / `reverse` / `extend` | list block or a shared helper; these are statements |
+| map `get`/`get_or`/`set`/`remove`/`has` | key scan helpers and list access; `get` on a missing key is `""`, `get_or` uses its fallback |
 | `if c { a } else { b }` | one `control_if_else` (or `control_if`) |
 | `repeat n { b }` | one `control_repeat` |
 | `repeat_until c { b }` | one `control_repeat_until` |
 | `forever`/`loop` | one `control_forever` |
 | `while c { b }` | `repeat_until` with `not c` (2 blocks over the condition) |
-| `for i in a..b` | a VMS counter + `repeat_until` + `+= 1` (about 9 blocks) |
-| `for x in items` | index counter, `length of`, item read (about 13 blocks) |
+| `for i in a..b` | counter, bound and loop-variable cells; both bounds evaluated once; `repeat_until` + increment |
+| `for x in items` | internal one-based cursor, loop-variable cell, `length of` and item read |
+| `for k, v in map` | internal cursor stepping by 2, key and value cells, map `length` (pairs) |
 | `f"…{x}…"` | `operator_join` per hole/piece |
 | `match v { ... }` | nested `if_else` chain; a non-duplicable subject is stored once in a cell |
 | `a == b` | one `operator_equals` (numeric then case-insensitive text) |
@@ -84,6 +85,15 @@ hats and started by that script after initialization.
 The table is a guide to the shape; `raven expand` is authoritative for a given
 version. Costs are counted per block and do not include helpers emitted once
 per project (`__vh_*`, `__vm_*`) when a program uses them.
+
+`for` is a core form, not a prelude macro. Its variables are block-scoped and
+disappear after the loop; assigning to a loop variable does not move the
+counter. The body may not change the list or map the loop is walking (via
+indexed assignment, field assignment, a mutating method, or a call to a
+function that can write it), because the loop reads that container through the
+whole body. A function that only reads the container may be called. `while` and
+`loop` remain prelude
+macros.
 
 ## Procedures, functions and names
 

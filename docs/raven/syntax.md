@@ -151,7 +151,7 @@ let doubled = twice!(21);
 - `#[...]` attributes are declarative metadata, not macros. In 1.0 they are
   accepted only on `costume` and `sound` declarations; there are no procedural
   attribute macros. Compile-time code generation uses macro calls with `!` (or
-  the prelude's keyword macros `for`, `while`, `loop`).
+  the prelude's keyword macros `while` and `loop`).
 
 Scripts are attached only through hats:
 
@@ -172,9 +172,13 @@ on greater_than(GreaterThan::Timer, 5) { ... }
 - `if cond { ... } else if cond { ... } else { ... }`.
 - `repeat n { ... }`, `repeat_until cond { ... }`, `forever { ... }`,
   `while cond { ... }`, `loop { ... }`.
-- `for i in a..b { ... }` (exclusive), `for i in a..=b { ... }` (inclusive), and
-  `for x in items { ... }`. The last form takes the list's identifier, not an
-  expression.
+- `for i in a..b { ... }` (exclusive), `for i in a..=b { ... }` (inclusive),
+  `for x in list { ... }` and `for key, value in map { ... }`. A range's two
+  ends are evaluated once before the first turn. A list or map loop names a
+  declared container, not an arbitrary expression. The loop variables live only
+  in the loop; assigning to one does not change the iteration. The body may not
+  change the list or map it is walking, directly or through a called function
+  that writes it.
 - `match value { 0 => ..., 1 => ..., _ => ... }` — a literal or const pattern
   per arm; `_` must be last.
 - Procedure calls used as statements, and container method statements.
@@ -190,10 +194,13 @@ Rust precedence and the usual operators, but the operators are Scratch's:
   operators are Scratch comparisons and do not chain.
 - `&&` and `||` are eager, like Scratch's `and`/`or`. `!` is `not`.
 - Lists: `l[i]`, `l.at(i)`, `l.first()`, `l.last()`, `l.text()`; assignment to
-  an index grows the list. Indices are unchecked (an out-of-range read is the
-  empty string). They are one-based by default, or zero-based when the manifest
-  sets `[project] index_base = 0`; see [types](types.md).
-- Maps: `m.get(k)`, `m.has(k)`, `m.set(k, v)`, `m.remove(k)`.
+  an index grows the list. Statement methods are `push`, `pop`, `insert`,
+  `set`, `remove`, `clear`, `reverse` and `extend`. Indices are unchecked (an
+  out-of-range read is the empty string). They are one-based by default, or
+  zero-based when the manifest sets `[project] index_base = 0`; see
+  [types](types.md).
+- Maps: `m.get(k)`, `m.get_or(k, fallback)`, `m.has(k)`, `m.set(k, v)`,
+  `m.remove(k)`.
 - Struct fields: `p.x` (a statically known VMS cell).
 - Conversions: `num(x)` and `str(x)` are free re-tags with no parsing or
   rounding. There is no `bool(x)`; write a comparison.

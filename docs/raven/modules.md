@@ -14,7 +14,7 @@ use geometry::vec::{dot, length};
 - `use path::{a, b};` also requires `a` and `b` to be public items of that
   module. Listing items documents what the file uses; it does not restrict the
   rest of the module's public names.
-- The prelude macros (`while`, `for`, `loop`, `abs`, `floor`, ...) are available
+- The prelude macros (`while`, `loop`, `abs`, `floor`, ...) are available
   without an import and may be shadowed by a project declaration.
 
 ## Names

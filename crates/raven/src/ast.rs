@@ -4,11 +4,12 @@
 //!
 //! **It is small on purpose.** raven's *core* is Scratch's grammar: an expression
 //! is a block, a statement is a block, and there is nothing that is both. The
-//! fixed-shape conveniences that are pure substitution — `while c { … }` becomes
-//! `while_loop(c, { … })` and `for i in a..b { … }` becomes
-//! `for_range(i, a, b, { … })` — are represented here as a [`MacroCall`], because
-//! that is literally what they are. `x += e` is not, because its lowering depends
-//! on where `x` lives, so it is the core node [`Stmt::CompoundAssign`].
+//! fixed-shape convenience that is pure substitution — `while c { … }` becomes
+//! `while_loop(c, { … })` — is represented here as a [`MacroCall`], because that
+//! is literally what it is. `x += e` is not, because its lowering depends on
+//! where `x` lives, so it is the core node [`Stmt::CompoundAssign`]. `for` is
+//! core as well: it owns a block scope and refuses writes to the container it is
+//! walking, so [`Stmt::For`] carries those rules directly.
 //!
 //! **It carries spans, not lines.** Every node has a [`Span`], so an error inside
 //! a macro expansion can still point at the token in the call that produced it.
@@ -520,7 +521,8 @@ pub type Block = Vec<Stmt>;
 ///
 /// [`Stmt::If`], [`Stmt::Loop`], [`Stmt::Match`] and [`Stmt::CompoundAssign`] are
 /// core: they are statements in Scratch and therefore statements here. `while`
-/// and `for` are not — they arrive as [`Stmt::Macro`], desugared by the parser.
+/// and `loop` arrive as [`Stmt::Macro`], while `for` is a dedicated form the
+/// compiler lowers itself.
 #[derive(Clone, Debug)]
 pub enum Stmt {
     Let(LetStmt),
@@ -537,6 +539,7 @@ pub enum Stmt {
     Method(MethodStmt),
     If(IfStmt),
     Loop(LoopStmt),
+    For(ForStmt),
     Match(MatchStmt),
     Macro(MacroCall),
     /// `$body;` inside a macro body: the statements a `block` parameter stands
@@ -559,6 +562,7 @@ impl Stmt {
             Stmt::Method(stmt) => stmt.span,
             Stmt::If(stmt) => stmt.span,
             Stmt::Loop(stmt) => stmt.span,
+            Stmt::For(stmt) => stmt.span,
             Stmt::Match(stmt) => stmt.span,
             Stmt::Macro(call) => call.span,
             Stmt::Param(ident) => ident.span,
@@ -645,12 +649,35 @@ pub struct LoopStmt {
     pub span: Span,
 }
 
-/// The three loops Scratch has. `while` and `for` are macros, not variants.
+/// The three loops Scratch has. `while` is a macro; `for` has its own form.
 #[derive(Clone, Debug)]
 pub enum LoopKind {
     Repeat(Expr),
     RepeatUntil(Expr),
     Forever,
+}
+
+/// `for i in a..b { … }`, `for x in xs { … }` or `for k, v in map { … }`.
+///
+/// The compiler lowers these loops itself, so the binding is scoped to the loop
+/// body and the iterated container is read once as a place.
+#[derive(Clone, Debug)]
+pub struct ForStmt {
+    pub vars: Vec<Ident>,
+    pub source: ForSource,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum ForSource {
+    Range {
+        start: Expr,
+        end: Expr,
+        inclusive: bool,
+    },
+    /// A list or map; one binding walks a list, two walk a map's keys and values.
+    Each(Expr),
 }
 
 /// `match subject { pattern => { … }, … }`
@@ -926,20 +953,14 @@ pub enum MacroArg {
 
 /// The names the parser desugars surface sugar into.
 ///
-/// These are ordinary macros defined in `std::prelude`, which is the point: the
-/// compiler has no special case for `while` or `for`, and `raven expand` prints
-/// `for_range(i, a, b, { … })` before it prints what that became.
+/// These are ordinary macros defined in `std::prelude`, which is the point:
+/// `while` and `loop` have no compiler special case, and `raven expand` prints
+/// the raven-asm they become.
 pub mod sugar {
     /// `while c { … }` → `while_loop(c, { … })`
     pub const WHILE: &str = "while_loop";
     /// `loop { … }` → `loop_forever({ … })`
     pub const LOOP: &str = "loop_forever";
-    /// `for i in a..b { … }` → `for_range(i, a, b, { … })`
-    pub const FOR: &str = "for_range";
-    /// `for i in a..=b { … }` → `for_range_inclusive(i, a, b, { … })`
-    pub const FOR_INCLUSIVE: &str = "for_range_inclusive";
-    /// `for x in items { … }` → `for_each(x, items, { … })`
-    pub const FOR_EACH: &str = "for_each";
 }
 
 #[cfg(test)]

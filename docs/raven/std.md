@@ -79,8 +79,8 @@ Event hats are written without the `events::` prefix.
 
 The prelude supplies control forms and arithmetic macros:
 
-`loop`, `while`, `for`, `for x in items`, `abs`, `floor`, `ceil`, `sqrt`, `ln`,
-`log10`, `exp` and `pow10`.
+`loop`, `while`, `abs`, `floor`, `ceil`, `sqrt`, `ln`, `log10`, `exp` and
+`pow10`. (`for` is a core language form, not a prelude macro.)
 
 These are ordinary names expanded at compile time. `raven expand` shows their
 blocks. They are described in [macros](/raven/macros).

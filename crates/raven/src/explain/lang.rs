@@ -76,9 +76,13 @@ pub const RULES: &str = r#"
 # no `-> type`.
 # `&&` and `||` are eager: both sides always run. Comparisons do not chain.
 # A statement-only method has no value: `l.push`, `l.pop`, `l.insert`, `l.remove`,
-# `l.clear`, `m.set`, `m.remove`, `m.clear`. `let v = l.pop();` is an error; use
-# `let v = l.last(); l.pop();`.
-# `for x in items` takes the list's NAME, not an expression.
+# `l.clear`, `l.set`, `l.reverse`, `l.extend`, `m.set`, `m.remove`, `m.clear`.
+# `let v = l.pop();` is an error; use `let v = l.last(); l.pop();`.
+# `for` is a core form with block-scoped variables. A range's ends are evaluated
+# once before the first turn. `for x in items` and `for key, value in map` name a
+# declared list or map, not an arbitrary expression. The body may not change
+# the list or map the loop is walking, by index, field, mutating method, or a
+# call to a function that can write it.
 # `match` arms use literal or `const` patterns; `_` must be last.
 
 # # Macros and functions
@@ -146,7 +150,7 @@ type        = "num" | "str" | "bool" | "list" "<" scalar ">"
 scalar      = "num" | "str" | "bool"
 
 fn_def      = "fn" IDENT "(" [ fn_params ] ")" [ "->" type ] [ "warp" ] block
-fn_params   = IDENT ":" scalar { "," IDENT ":" scalar }
+fn_params   = IDENT ":" [ "&" [ "mut" ] ] type { "," IDENT ":" [ "&" [ "mut" ] ] type }
 macro_def   = "macro" IDENT "(" [ macro_params ] ")" "->" macro_result ( "{" expr "}" | block )
 macro_params= "$" IDENT ":" macro_kind [ "=" expr ]
 macro_kind  = "expr" [ "<" type ">" ] | "ident" | "block"
@@ -170,7 +174,7 @@ repeat_until= "repeat_until" expr block
 forever     = "forever" block
 loop_stmt   = "loop" block
 while_stmt  = "while" expr block
-for_stmt    = "for" IDENT "in" ( expr ".." expr | expr "..=" expr | IDENT ) block
+for_stmt    = "for" IDENT [ "," IDENT ] "in" ( expr ".." expr | expr "..=" expr | expr ) block
 match_stmt  = "match" expr "{" { pattern "=>" ( block | expr "," ) } "}"
 call        = path [ "(" [ expr { "," expr } ] ")" ]
 macro_call  = IDENT "!" ( "(" [ expr { "," expr } ] ")" | "[" [ expr { "," expr } ] "]"
@@ -246,7 +250,10 @@ pub const SYNTAX: &str = r#"
 # `=`, `+=`, `-=`, `*=`, `/=`, `%=`. `return [expr];` is only valid in an `fn`;
 # the expression is present exactly when the `fn` declares a result. Loops:
 # `repeat n`, `repeat_until cond`, `forever`,
-# `loop`, `while cond`, `for x in a..b`, `for x in a..=b`, and `for x in listName`.
+# `loop`, `while cond`, `for x in a..b`, `for x in a..=b`, `for x in listName`
+# and `for k, v in mapName`. Range ends are evaluated once; loop variables are
+# block-scoped and disappear after the loop. A loop body may not mutate the
+# list or map it walks.
 # `match` dispatches on literals or `const` patterns; the `_` arm is last. A
 # statement-only method call is a statement. There is no `break` or `continue`.
 
@@ -257,11 +264,13 @@ pub const SYNTAX: &str = r#"
 # eager. `-x` is `0 - x`. Comparisons do not chain. `x[i]` and `x.at(i)` read an
 # item; `first()` / `last()` are value methods; `text()` is the list's contents.
 # List indices are one-based by default. A project manifest may set
-# `[project] index_base = 0`; then list indexing, `at`, `insert`, `remove`,
-# `index_of` and `for x in name` use zero-based positions (absence is -1), while
-# the generated Scratch list blocks remain one-based.
-# For maps, `get`/`has` take a key; `set`/`remove` are statements. Struct fields
-# are `p.x` cells with a constant offset.
+# `[project] index_base = 0`; then list indexing, `at`, `insert`, `set`,
+# `remove` and `index_of` use zero-based positions (absence is -1), while the
+# generated Scratch list blocks remain one-based. A `for` loop's internal cursor
+# is always one-based. Statement methods on a list include `reverse` and
+# `extend`; on a map, `set` and `remove`. Value methods on a list include
+# `contains`; on a map, `get`, `get_or` and `has`. Struct fields are `p.x` cells
+# with a constant offset.
 # Standard-library calls are qualified: `motion::move_steps(10)`,
 # `sensing::answer()`. There is no bare standard-library form in 1.0.
 # Menu values have their own types. Fixed menus use variants (`Key::Space`,
@@ -419,8 +428,9 @@ pub const COSTS: &str = r#"
 #   repeat_until cond      1 + condition + body
 #   forever / loop         1 + body
 #   while cond             2 + condition + body
-#   for x in a..b          9 blocks, 1 loop counter
-#   for x in listName     13 blocks, 2 cells (index and length)
+#   for x in a..b          bounds evaluated once; counter and bound cells
+#   for x in listName      one-based internal cursor and loop cell
+#   for k, v in mapName    key/value cells, cursor advances by two
 #   match                  one branch per arm, subject copied when needed
 #   return expr            write fn result + stop this script
 
@@ -434,13 +444,15 @@ pub const COSTS: &str = r#"
 #   list.first() / last()       one or three blocks
 #   list.text()                 one listcontents block
 #   map.get(key)                key lookup plus a guarded read
+#   map.get_or(key, fallback)   key lookup plus a guarded read, fallback ready
 #   p.x                         one VMS item at a constant index
 
 # # Containers
 # A list/map handle is three cells (base, length, capacity). Access checks the
 # index against length. Growth copies the run to a larger run and updates the
-# handle. Methods such as push, pop, insert, remove, clear, set and remove are
-# statement forms; get, has, first, last, at and text are value forms.
+# handle. Methods such as push, pop, insert, remove, clear, set, reverse and
+# extend are statement forms; get, get_or, has, first, last, at and text are
+# value forms.
 # An out-of-range read is an empty string, matching Scratch; writing past the
 # end extends the list.
 
@@ -469,10 +481,10 @@ pub const MACROS: &str = r#"
 # becomes a Scratch custom block and call at run time; a returning `fn` also
 # uses VMS result cells.
 
-# # The four keyword forms
-# f-strings, `match`, compound assignment and `return` are keywords with written
-# lowerings, not macros. Every other convenience is either a prelude macro
-# (`while`, `for`, `loop`, `abs`, `floor`, …) or a standard-library call.
+# # The five keyword forms
+# f-strings, `match`, compound assignment, `return` and `for` are keywords with
+# written lowerings, not macros. Every other convenience is either a prelude
+# macro (`while`, `loop`, `abs`, `floor`, …) or a standard-library call.
 
 # # Calling a macro
 # A macro is called explicitly: `name!(args)` for an expression or statement,

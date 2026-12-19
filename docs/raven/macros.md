@@ -127,8 +127,6 @@ The prelude defines:
 
 - `loop { ... }` → `forever`
 - `while cond { ... }` → `repeat_until !cond`
-- `for i in a..b` and `for i in a..=b` → counted `repeat_until` with a VMS counter
-- `for x in items` → index walk over a list name
 - `abs!`, `floor!`, `ceil!`, `sqrt!`, `ln!`, `log10!`, `exp!`, `pow10!` → one
   `operators::mathop` block each
 
@@ -137,11 +135,14 @@ prelude is in `crates/raven/src/prelude.rav` and is printed by `raven expand`.
 
 ## Core language forms
 
-Four forms have fixed lowerings in the compiler:
+Five forms have fixed lowerings in the compiler:
 
 - `f"..."` emits a chain of `operator_join` blocks;
 - `match` emits nested `control_if_else` blocks;
 - compound assignment (`x += e`) emits a read, operation and write;
-- `return e` writes the VMS result cell and emits a stop block.
+- `return e` writes the VMS result cell and emits a stop block;
+- `for` owns a loop scope, evaluates range bounds once and refuses changes to
+  the list or map it walks (its lowerings are described in
+  [lowering](/raven/lowering)).
 
 The lowering of every construct is shown in [lowering](/raven/lowering).

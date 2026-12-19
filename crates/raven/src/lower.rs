@@ -188,7 +188,7 @@ impl Memory {
 
 /// Compile every target.
 pub fn compile(program: &Program) -> Result<Output> {
-    let prelude = Prelude::load(program.index_base)?;
+    let prelude = Prelude::load()?;
     let mutations = mutated_lists(program);
     let written = written_lists(program);
     let mut memory = Memory::default();
@@ -297,7 +297,10 @@ fn scan_stmts(stmts: &[Stmt], names: &mut HashSet<String>) {
     for stmt in stmts {
         match stmt {
             Stmt::Method(call) => {
-                if matches!(call.name.name.as_str(), "push" | "insert" | "set") {
+                if matches!(
+                    call.name.name.as_str(),
+                    "push" | "insert" | "set" | "extend"
+                ) {
                     if let Expr::Name(path) = &call.receiver {
                         if path.is_single() {
                             names.insert(path.last().name.clone());
@@ -312,6 +315,7 @@ fn scan_stmts(stmts: &[Stmt], names: &mut HashSet<String>) {
                 }
             }
             Stmt::Loop(stmt) => scan_stmts(&stmt.body, names),
+            Stmt::For(stmt) => scan_stmts(&stmt.body, names),
             Stmt::Match(stmt) => {
                 for arm in &stmt.arms {
                     scan_stmts(&arm.body, names);
@@ -384,7 +388,7 @@ fn scan_written_stmts(stmts: &[Stmt], names: &mut HashSet<String>) {
             Stmt::Method(call) => {
                 if matches!(
                     call.name.name.as_str(),
-                    "push" | "insert" | "remove" | "clear" | "pop" | "set"
+                    "push" | "insert" | "remove" | "clear" | "pop" | "set" | "reverse" | "extend"
                 ) {
                     if let Expr::Name(path) = &call.receiver {
                         if path.is_single() {
@@ -400,6 +404,7 @@ fn scan_written_stmts(stmts: &[Stmt], names: &mut HashSet<String>) {
                 }
             }
             Stmt::Loop(stmt) => scan_written_stmts(&stmt.body, names),
+            Stmt::For(stmt) => scan_written_stmts(&stmt.body, names),
             Stmt::Match(stmt) => {
                 for arm in &stmt.arms {
                     scan_written_stmts(&arm.body, names);
@@ -420,6 +425,85 @@ fn scan_written_stmts(stmts: &[Stmt], names: &mut HashSet<String>) {
             _ => {}
         }
     }
+}
+
+/// The places each function and macro can write, directly or through the calls
+/// it makes.
+///
+/// This is the conservative side of the loop borrow check: a `for` body may call
+/// a function that only reads the container it walks, but not one that can
+/// change it. The scan works on source statements, so a write hidden in a local
+/// shadow or a same-named item in another module can only make the rule
+/// stricter, never weaker.
+fn compute_fn_effects(
+    plan: &TargetPlan,
+    macros: &HashMap<String, Vec<Rc<MacroDef>>>,
+) -> HashMap<String, HashSet<String>> {
+    #[derive(Default)]
+    struct Effects {
+        writes: HashSet<String>,
+        calls: Vec<String>,
+    }
+    fn scan_items(items: &[Item], nodes: &mut HashMap<String, Effects>) {
+        for item in items {
+            match item {
+                Item::Fn(decl) => {
+                    let node = nodes.entry(decl.name.name.clone()).or_default();
+                    scan_written_stmts(&decl.body, &mut node.writes);
+                    collect_calls_block(&decl.body, &mut node.calls);
+                    if let Some(tail) = &decl.tail {
+                        collect_calls_expr(tail, &mut node.calls);
+                    }
+                }
+                Item::Target(target) => scan_items(&target.items, nodes),
+                _ => {}
+            }
+        }
+    }
+
+    let mut nodes: HashMap<String, Effects> = HashMap::new();
+    scan_items(&items_of(&plan.main), &mut nodes);
+    for module in &plan.modules {
+        scan_items(&items_of(module), &mut nodes);
+    }
+    for (name, defs) in macros {
+        let node = nodes.entry(name.clone()).or_default();
+        for def in defs {
+            match &def.body {
+                MacroBody::Stmts(stmts) => {
+                    scan_written_stmts(stmts, &mut node.writes);
+                    collect_calls_block(stmts, &mut node.calls);
+                }
+                MacroBody::Expr(expr) => collect_calls_expr(expr, &mut node.calls),
+            }
+        }
+    }
+
+    let mut writes: HashMap<String, HashSet<String>> = nodes
+        .iter()
+        .map(|(name, node)| (name.clone(), node.writes.clone()))
+        .collect();
+    loop {
+        let snapshot = writes.clone();
+        let mut changed = false;
+        for (name, node) in &nodes {
+            let entry = writes.entry(name.clone()).or_default();
+            for call in &node.calls {
+                let Some(callee) = snapshot.get(call) else {
+                    continue;
+                };
+                for written in callee {
+                    if entry.insert(written.clone()) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    writes
 }
 
 /// Whether any target or module declares a top-level `let`.
@@ -1801,19 +1885,8 @@ struct Prelude {
 }
 
 impl Prelude {
-    fn load(index_base: usize) -> Result<Self> {
-        // `for_each` walks user-visible indexes, so its cursor and stopping
-        // condition follow the project's index base. The 1-based expansion is
-        // exactly the one raven has always emitted.
-        let (start, stop) = if index_base == 0 {
-            ("0", "cursor__ >= $items.len()")
-        } else {
-            ("1", "cursor__ > $items.len()")
-        };
-        let text = PRELUDE
-            .replace("__INDEX_BASE__", start)
-            .replace("__FOR_EACH_STOP__", stop);
-        let source = Rc::new(Source::new("std/prelude.rav", text));
+    fn load() -> Result<Self> {
+        let source = Rc::new(Source::new("std/prelude.rav", PRELUDE));
         let file = crate::parser::parse(&source)?;
         let mut macros = HashMap::new();
         for item in &file.items {
@@ -2173,6 +2246,13 @@ struct Unit<'a> {
     fn_context: Option<FnContext>,
     /// The functions that reach themselves, and a call chain that says how.
     recursion: HashMap<String, Vec<String>>,
+    /// Container names a currently open `for` loop is walking. Mutating one of
+    /// them inside the body would invalidate the walk, so lowering rejects it.
+    iterating: Vec<String>,
+    /// Which names each function or macro can write, directly or through a
+    /// called function. A call inside a `for` body is refused when its effect
+    /// reaches the container the loop is walking.
+    fn_effects: HashMap<String, HashSet<String>>,
 }
 
 impl<'a> Unit<'a> {
@@ -2218,8 +2298,11 @@ impl<'a> Unit<'a> {
             macro_cycles: HashMap::new(),
             fn_context: None,
             recursion: HashMap::new(),
+            iterating: Vec::new(),
+            fn_effects: HashMap::new(),
         };
         unit.collect()?;
+        unit.fn_effects = compute_fn_effects(plan, &unit.macros);
         unit.compute_recursion();
         unit.reject_recursive_returning_fns()?;
         unit.compute_macro_cycles();
@@ -4138,6 +4221,7 @@ impl<'a> Unit<'a> {
                 head.push(mk_block(opcode, args, body));
                 Ok(head)
             }
+            Stmt::For(loop_stmt) => self.for_statement(loop_stmt, source, params),
             Stmt::Match(match_stmt) => self.match_statement(match_stmt, source, params),
             Stmt::Macro(call) => {
                 let (expansion, _) = self.expand(call, source, params)?;
@@ -4394,6 +4478,7 @@ impl<'a> Unit<'a> {
                         format!("`{name}` is a function and takes no `{{ … }}` body"),
                     )));
                 }
+                self.reject_iterated_call(&name, call.span, source)?;
                 return self.fn_call_value(&name, &info, &call.args, call.span, source, params);
             }
             self.reject_value_call(&name, call.callee.span, source)?;
@@ -5105,6 +5190,7 @@ impl<'a> Unit<'a> {
                             .note("or return it from another `fn`"),
                     ));
                 }
+                self.reject_iterated_call(&name, call.span, source)?;
                 // The call runs first; its return value is copied into a fresh
                 // cell so a second call to the same function cannot overwrite it.
                 let stmts =
@@ -6386,6 +6472,7 @@ impl<'a> Unit<'a> {
         let name = target.name.name.clone();
         self.reject_unsubstituted(&name, target.name.span, source)?;
         self.reject_shared_write(&name, target.name.span, source)?;
+        self.reject_iterated_write(&name, target.name.span, source)?;
         match target.path.as_slice() {
             [] => {
                 if let Some(binding) = self.lookup_scope(&name) {
@@ -6437,6 +6524,7 @@ impl<'a> Unit<'a> {
         let name = target.name.name.clone();
         self.reject_unsubstituted(&name, target.name.span, source)?;
         self.reject_shared_write(&name, target.name.span, source)?;
+        self.reject_iterated_write(&name, target.name.span, source)?;
         match target.path.as_slice() {
             [ast::Accessor::Index(index)] => {
                 let element = self.list_element(&name, source, target.name.span)?;
@@ -6492,6 +6580,289 @@ impl<'a> Unit<'a> {
 
     // -- methods ----------------------------------------------------------
 
+    // -- for loops --------------------------------------------------------
+
+    /// Lower a `for` loop with its own block scope.
+    ///
+    /// The loop variable is a fresh VMS cell bound only for the body, and the
+    /// compiler emits the cursor, bounds and increment itself. Nothing is
+    /// spliced into the enclosing block.
+    fn for_statement(
+        &mut self,
+        loop_stmt: &ast::ForStmt,
+        source: &Rc<Source>,
+        params: &[ParamInfo],
+    ) -> Result<Vec<rasm::Stmt>> {
+        self.reject_recursive_let(loop_stmt.span, source)?;
+        for var in &loop_stmt.vars {
+            self.reject_unsubstituted(&var.name, var.span, source)?;
+            if let Some(error) = reserved(&var.name, var.span, source) {
+                return Err(error);
+            }
+        }
+        self.scopes.push(HashMap::new());
+        let result = self.lower_for(loop_stmt, source, params);
+        self.scopes.pop();
+        result
+    }
+
+    fn lower_for(
+        &mut self,
+        loop_stmt: &ast::ForStmt,
+        source: &Rc<Source>,
+        params: &[ParamInfo],
+    ) -> Result<Vec<rasm::Stmt>> {
+        match &loop_stmt.source {
+            ast::ForSource::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                if loop_stmt.vars.len() != 1 {
+                    return Err(Error::new(
+                        source.error(loop_stmt.span.pos, "a range loop binds one variable"),
+                    ));
+                }
+                let var = &loop_stmt.vars[0];
+                let from = self.expr(start, source, params)?;
+                expect(&from, Ty::Num, "the start of a range", source)?;
+                let to = self.expr(end, source, params)?;
+                expect(&to, Ty::Num, "the end of a range", source)?;
+
+                // Both bounds are evaluated once, before the first turn. The
+                // loop variable is a separate cell, so assigning to it in the
+                // body does not change the counter.
+                let counter = Addr::cell(self.alloc_body_cell(), self.body_arena());
+                let bound = Addr::cell(self.alloc_body_cell(), self.body_arena());
+                let slot = Addr::cell(self.alloc_body_cell(), self.body_arena());
+                self.bind(&var.name, slot.clone(), Ty::Num);
+
+                let before = self.moved.clone();
+                let mut body = vec![slot.write(counter.read())];
+                body.extend(self.block_stmts(&loop_stmt.body, source, params)?);
+                self.moved = before;
+                body.push(
+                    counter.write(mk_call("operator_add", vec![counter.read(), mk_num("1")])),
+                );
+
+                let done = if *inclusive {
+                    mk_call("operator_gt", vec![counter.read(), bound.read()])
+                } else {
+                    mk_call(
+                        "operator_not",
+                        vec![mk_call("operator_lt", vec![counter.read(), bound.read()])],
+                    )
+                };
+                let mut out = std::mem::take(&mut self.pre);
+                out.extend([
+                    counter.write(mk_num("0")),
+                    bound.write(mk_num("0")),
+                    slot.write(mk_num("0")),
+                    counter.write(from.expr),
+                    bound.write(to.expr),
+                ]);
+                out.push(mk_block("control_repeat_until", vec![done], body));
+                Ok(out)
+            }
+            ast::ForSource::Each(source_expr) => {
+                let (name, container, ty) = self.iterable(source_expr, source)?;
+                match (&ty, loop_stmt.vars.as_slice()) {
+                    (Ty::List(element), [var]) => {
+                        let cursor = Addr::cell(self.alloc_body_cell(), self.body_arena());
+                        let slot = Addr::cell(self.alloc_body_cell(), self.body_arena());
+                        self.bind(&var.name, slot.clone(), Ty::from(*element));
+
+                        let before = self.moved.clone();
+                        self.iterating.push(name);
+                        let lowered = self.block_stmts(&loop_stmt.body, source, params);
+                        self.iterating.pop();
+                        let mut user_body = lowered?;
+                        self.moved = before;
+
+                        let mut body = vec![slot.write(read_bool(
+                            Ty::from(*element),
+                            container.read(cursor.read()),
+                        ))];
+                        body.append(&mut user_body);
+                        body.push(cursor.write(mk_call(
+                            "operator_add",
+                            vec![cursor.read(), mk_num("1")],
+                        )));
+                        let done = mk_call(
+                            "operator_not",
+                            vec![mk_call(
+                                "operator_gt",
+                                vec![cursor.read(), container.length()],
+                            )],
+                        );
+                        Ok(vec![
+                            cursor.write(mk_num("1")),
+                            slot.write(mk_num("0")),
+                            mk_block("control_repeat_until", vec![done], body),
+                        ])
+                    }
+                    (Ty::Map(key, value), [key_var, value_var]) => {
+                        let cursor = Addr::cell(self.alloc_body_cell(), self.body_arena());
+                        let key_slot = Addr::cell(self.alloc_body_cell(), self.body_arena());
+                        let value_slot = Addr::cell(self.alloc_body_cell(), self.body_arena());
+                        self.bind(&key_var.name, key_slot.clone(), Ty::from(*key));
+                        self.bind(&value_var.name, value_slot.clone(), Ty::from(*value));
+
+                        let before = self.moved.clone();
+                        self.iterating.push(name);
+                        let lowered = self.block_stmts(&loop_stmt.body, source, params);
+                        self.iterating.pop();
+                        let mut user_body = lowered?;
+                        self.moved = before;
+
+                        let key_read = read_bool(
+                            Ty::from(*key),
+                            container.read(cursor.read()),
+                        );
+                        let value_index =
+                            mk_call("operator_add", vec![cursor.read(), mk_num("1")]);
+                        let value_read = read_bool(
+                            Ty::from(*value),
+                            container.read(value_index),
+                        );
+                        let mut body = vec![
+                            key_slot.write(key_read),
+                            value_slot.write(value_read),
+                        ];
+                        body.append(&mut user_body);
+                        body.push(cursor.write(mk_call(
+                            "operator_add",
+                            vec![cursor.read(), mk_num("2")],
+                        )));
+                        let done = mk_call(
+                            "operator_not",
+                            vec![mk_call(
+                                "operator_gt",
+                                vec![cursor.read(), container.length()],
+                            )],
+                        );
+                        Ok(vec![
+                            cursor.write(mk_num("1")),
+                            key_slot.write(mk_num("0")),
+                            value_slot.write(mk_num("0")),
+                            mk_block("control_repeat_until", vec![done], body),
+                        ])
+                    }
+                    (Ty::List(_), _) => Err(Error::new(
+                        source
+                            .error(
+                                loop_stmt.vars[0].span.pos,
+                                "a list loop binds one variable",
+                            )
+                            .span(loop_stmt.vars[0].span.len.max(1))
+                            .note("write `for x in list { … }`, or walk a map as `for k, v in map { … }`"),
+                    )),
+                    (Ty::Map(..), _) => Err(Error::new(
+                        source
+                            .error(
+                                loop_stmt.vars[0].span.pos,
+                                "a map loop binds two variables, a key and a value",
+                            )
+                            .span(loop_stmt.vars[0].span.len.max(1))
+                            .note("write `for k, v in map { … }`"),
+                    )),
+                    _ => Err(Error::new(
+                        source.error(loop_stmt.span.pos, "a `for` loop walks a list or map"),
+                    )),
+                }
+            }
+        }
+    }
+
+    /// The declared list or map a `for` loop walks.
+    fn iterable(&mut self, expr: &Expr, source: &Rc<Source>) -> Result<(String, Container, Ty)> {
+        let Expr::Name(path) = expr else {
+            return Err(Error::new(
+                source
+                    .error(expr.span().pos, "a `for` loop walks a declared list or map")
+                    .span(expr.span().len.max(1))
+                    .note("containers are named places; write the list or map's name"),
+            ));
+        };
+        if !path.is_single() {
+            return Err(Error::new(source.error(
+                path.span.pos,
+                format!("`{}` is not a value", path.display()),
+            )));
+        }
+        let name = path.last().name.clone();
+        self.reject_unsubstituted(&name, path.span, source)?;
+        let ty = self
+            .declared_ty(&name)
+            .ok_or_else(|| self.unknown_name(&name, path.span, source))?;
+        if !ty.is_list() {
+            return Err(Error::new(
+                source
+                    .error(
+                        path.span.pos,
+                        format!(
+                            "`{name}` is `{}`, and a `for` loop walks a list or map",
+                            ty.name()
+                        ),
+                    )
+                    .span(path.span.len.max(1))
+                    .note("count numbers with a range: `for i in 0..n { … }`"),
+            ));
+        }
+        let container = self.container_of(&name, source, path.span)?;
+        Ok((name, container, ty))
+    }
+
+    /// Refuse a write to a container while a `for` loop is walking it.
+    fn reject_iterated_write(&self, name: &str, span: Span, source: &Source) -> Result<()> {
+        if !self.iterating.iter().any(|walked| walked == name) {
+            return Ok(());
+        }
+        // A block-local binding of the same name shadows the container; writing
+        // that binding does not touch the list or map the loop is reading.
+        if let Some(binding) = self.lookup_scope(name) {
+            if !binding.ty.is_list() {
+                return Ok(());
+            }
+        }
+        Err(Error::new(
+            source
+                .error(
+                    span.pos,
+                    format!("`{name}` cannot be changed while this `for` loop is walking it"),
+                )
+                .span(span.len.max(1))
+                .note("the loop reads the list or map through the whole body")
+                .note("collect the changes in another list, or walk a copy after the loop"),
+        ))
+    }
+
+    /// Refuse a call whose function can change a container an open `for` loop
+    /// is walking. Reading the container from a called function is allowed.
+    fn reject_iterated_call(&self, name: &str, span: Span, source: &Source) -> Result<()> {
+        let Some(writes) = self.fn_effects.get(name) else {
+            return Ok(());
+        };
+        let Some(walked) = self
+            .iterating
+            .iter()
+            .find(|walked| writes.contains(*walked))
+        else {
+            return Ok(());
+        };
+        Err(Error::new(
+            source
+                .error(
+                    span.pos,
+                    format!("`{name}` can change `{walked}` while this `for` loop is walking it"),
+                )
+                .span(span.len.max(1))
+                .note(format!("`{name}` or a function it calls writes `{walked}`"))
+                .note("the loop reads the list or map through the whole body")
+                .note("collect the changes in another list, or walk a copy after the loop"),
+        ))
+    }
+
     /// The declared list or map a method receiver names, and where it lives.
     fn receiver(&mut self, expr: &Expr, source: &Rc<Source>) -> Result<(String, Container, Ty)> {
         let Expr::Name(path) = expr else {
@@ -6539,8 +6910,11 @@ impl<'a> Unit<'a> {
         source: &Rc<Source>,
         params: &[ParamInfo],
     ) -> Result<Vec<rasm::Stmt>> {
-        let (_name, container, ty) = self.receiver(&stmt.receiver, source)?;
+        let (name, container, ty) = self.receiver(&stmt.receiver, source)?;
         let method = stmt.name.name.as_str();
+        if mutating_method(method) {
+            self.reject_iterated_write(&name, stmt.name.span, source)?;
+        }
         let arg = |at: usize, this: &mut Self| -> Result<Typed> {
             let Some(expr) = stmt.args.get(at) else {
                 return Err(method_arity(source, &stmt.name, method, ty));
@@ -6575,6 +6949,75 @@ impl<'a> Unit<'a> {
             }
             (Ty::List(_), "pop") if stmt.args.is_empty() => {
                 Ok(vec![self.container_pop(&container)])
+            }
+            (Ty::List(element), "set") if stmt.args.len() == 2 => {
+                let index = arg(0, self)?;
+                expect(&index, Ty::Num, "the position", source)?;
+                let value = arg(1, self)?;
+                expect(&value, Ty::from(element), "the new value", source)?;
+                let index = self.scratch_index(index.expr);
+                Ok(vec![container.write(index, value.expr)])
+            }
+            (Ty::List(_), "reverse") if stmt.args.is_empty() => {
+                let (front, front_init) = self.temp_cell(mk_num("1"));
+                let (back, back_init) = self.temp_cell(container.length());
+                let (held, held_init) = self.temp_cell(mk_num("0"));
+                let body = vec![
+                    held.write(container.read(front.read())),
+                    container.write(front.read(), container.read(back.read())),
+                    container.write(back.read(), held.read()),
+                    front.write(mk_call("operator_add", vec![front.read(), mk_num("1")])),
+                    back.write(mk_call("operator_subtract", vec![back.read(), mk_num("1")])),
+                ];
+                let done = mk_call(
+                    "operator_not",
+                    vec![mk_call("operator_lt", vec![front.read(), back.read()])],
+                );
+                Ok(vec![
+                    front_init,
+                    back_init,
+                    held_init,
+                    mk_block("control_repeat_until", vec![done], body),
+                ])
+            }
+            (Ty::List(_), "extend") if stmt.args.len() == 1 => {
+                let (other_name, other, other_ty) = self.receiver(&stmt.args[0], source)?;
+                if other_ty != ty {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                stmt.args[0].span().pos,
+                                format!(
+                                    "`extend` needs another `{}`, found `{}`",
+                                    ty.name(),
+                                    other_ty.name()
+                                ),
+                            )
+                            .span(stmt.args[0].span().len.max(1)),
+                    ));
+                }
+                if other_name == name {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                stmt.name.span.pos,
+                                format!("`{name}` cannot be extended with itself"),
+                            )
+                            .span(stmt.name.span.len.max(1))
+                            .note("copy the items to another list first if doubling is the aim"),
+                    ));
+                }
+                let (cursor, cursor_init) = self.temp_cell(mk_num("1"));
+                let mut body = vec![self.container_push(&container, other.read(cursor.read()))];
+                body.push(cursor.write(mk_call("operator_add", vec![cursor.read(), mk_num("1")])));
+                let done = mk_call(
+                    "operator_not",
+                    vec![mk_call("operator_gt", vec![cursor.read(), other.length()])],
+                );
+                Ok(vec![
+                    cursor_init,
+                    mk_block("control_repeat_until", vec![done], body),
+                ])
             }
             (Ty::Map(..), "clear") if stmt.args.is_empty() => {
                 Ok(vec![self.container_clear(&container)])
@@ -6732,6 +7175,28 @@ impl<'a> Unit<'a> {
                     vec![mk_call("operator_gt", vec![found.clone(), mk_num("0")])],
                     vec![slot
                         .write(container.read(mk_call("operator_add", vec![found, mk_num("1")])))],
+                ));
+                Ok(Typed {
+                    expr: read_bool(Ty::from(value), slot.read()),
+                    ty: Ty::from(value),
+                    span: expr.span(),
+                })
+            }
+            (Ty::Map(key, value), "get_or", 2) => {
+                let k = value_of(self, 0)?;
+                expect(&k, Ty::from(key), "the key", source)?;
+                let fallback = value_of(self, 1)?;
+                expect(&fallback, Ty::from(value), "the fallback value", source)?;
+                let found = self.container_index(&container, k.expr);
+                let (slot, slot_init) = self.temp_cell(fallback.expr);
+                self.pre.push(slot_init);
+                self.pre.push(mk_block(
+                    "control_if",
+                    vec![mk_call("operator_gt", vec![found.clone(), mk_num("0")])],
+                    vec![slot.write(read_bool(
+                        Ty::from(value),
+                        container.read(mk_call("operator_add", vec![found, mk_num("1")])),
+                    ))],
                 ));
                 Ok(Typed {
                     expr: read_bool(Ty::from(value), slot.read()),
@@ -7333,6 +7798,29 @@ fn subst_stmt(
             body: flatten(&loop_stmt.body, subs, renames, def),
             span: loop_stmt.span,
         })],
+        Stmt::For(for_stmt) => vec![Stmt::For(ast::ForStmt {
+            vars: for_stmt
+                .vars
+                .iter()
+                .map(|var| subst_ident(var, subs, renames))
+                .collect(),
+            source: match &for_stmt.source {
+                ast::ForSource::Range {
+                    start,
+                    end,
+                    inclusive,
+                } => ast::ForSource::Range {
+                    start: subst_expr(start, subs, renames, def),
+                    end: subst_expr(end, subs, renames, def),
+                    inclusive: *inclusive,
+                },
+                ast::ForSource::Each(expr) => {
+                    ast::ForSource::Each(subst_expr(expr, subs, renames, def))
+                }
+            },
+            body: flatten(&for_stmt.body, subs, renames, def),
+            span: for_stmt.span,
+        })],
         Stmt::Match(match_stmt) => vec![Stmt::Match(ast::MatchStmt {
             subject: subst_expr(&match_stmt.subject, subs, renames, def),
             arms: match_stmt
@@ -7520,6 +8008,16 @@ fn collect_calls_block(stmts: &[Stmt], out: &mut Vec<String>) {
                 }
                 collect_calls_block(&loop_stmt.body, out);
             }
+            Stmt::For(loop_stmt) => {
+                match &loop_stmt.source {
+                    ast::ForSource::Range { start, end, .. } => {
+                        collect_calls_expr(start, out);
+                        collect_calls_expr(end, out);
+                    }
+                    ast::ForSource::Each(expr) => collect_calls_expr(expr, out),
+                }
+                collect_calls_block(&loop_stmt.body, out);
+            }
             Stmt::Match(match_stmt) => {
                 collect_calls_expr(&match_stmt.subject, out);
                 for arm in &match_stmt.arms {
@@ -7642,6 +8140,12 @@ fn collect_declared_stmts(stmts: &[Stmt], out: &mut Vec<String>) {
                 }
             }
             Stmt::Loop(loop_stmt) => collect_declared_stmts(&loop_stmt.body, out),
+            Stmt::For(loop_stmt) => {
+                for var in &loop_stmt.vars {
+                    out.push(var.name.clone());
+                }
+                collect_declared_stmts(&loop_stmt.body, out);
+            }
             Stmt::Match(match_stmt) => {
                 for arm in &match_stmt.arms {
                     collect_declared_stmts(&arm.body, out);
@@ -7790,8 +8294,10 @@ fn no_such_method(source: &Source, span: &Ident, method: &str, ty: Ty, value: bo
         (Ty::List(_), true) => {
             "`len`, `is_empty`, `at`, `first`, `last`, `text`, `contains`, `index_of`"
         }
-        (Ty::List(_), false) => "`push`, `insert`, `remove`, `clear`, `pop`",
-        (Ty::Map(..), true) => "`len`, `is_empty`, `get`, `has`",
+        (Ty::List(_), false) => {
+            "`push`, `insert`, `set`, `remove`, `clear`, `pop`, `reverse`, `extend`"
+        }
+        (Ty::Map(..), true) => "`len`, `is_empty`, `get`, `get_or`, `has`",
         (Ty::Map(..), false) => "`set`, `remove`, `clear`",
         (_, _) => "none",
     };
@@ -7811,6 +8317,18 @@ fn no_such_method(source: &Source, span: &Ident, method: &str, ty: Ty, value: bo
                     "are statements"
                 }
             )),
+    )
+}
+
+/// Methods that change the container they are called on.
+///
+/// A `for` loop borrows the list or map it walks, so its body may not call one
+/// of these. The list is shared by the statement lowering and the method
+/// diagnostics.
+fn mutating_method(method: &str) -> bool {
+    matches!(
+        method,
+        "push" | "insert" | "remove" | "clear" | "pop" | "set" | "reverse" | "extend"
     )
 }
 
@@ -7961,6 +8479,17 @@ fn mentions_stmt(stmt: &Stmt, name: &str) -> bool {
                 ast::LoopKind::Forever => false,
             };
             head || loop_stmt.body.iter().any(|s| mentions_stmt(s, name))
+        }
+        Stmt::For(loop_stmt) => {
+            let head = match &loop_stmt.source {
+                ast::ForSource::Range { start, end, .. } => {
+                    mentions_expr(start, name) || mentions_expr(end, name)
+                }
+                ast::ForSource::Each(expr) => mentions_expr(expr, name),
+            };
+            loop_stmt.vars.iter().any(|var| var.name == name)
+                || head
+                || loop_stmt.body.iter().any(|s| mentions_stmt(s, name))
         }
         Stmt::Match(match_stmt) => {
             mentions_expr(&match_stmt.subject, name)

@@ -80,8 +80,15 @@ These points are useful when generating raven code:
   Comparisons do not chain.
 - List, map and struct values are owned places: declare them with `let` and the
   types `list<T>`, `map<K, V>` or a `struct`, then mutate them through methods
-  or field access. `pop`, `push`, `insert`, `remove`, `clear` and `set` are
-  statements for containers. Maps start empty with `[]`; add pairs with `set`.
+  or field access. Statement methods: `push`, `pop`, `insert`, `remove`,
+  `clear`, and `set` for lists and maps, plus list `reverse` and `extend`.
+  Value methods: list `first`, `last`, `at`, `len`, `contains`, `index_of`,
+  `text`; map `get`, `get_or`, `has`, `len`. Maps start empty with `[]`; add
+  pairs with `set`.
+- `for i in a..b`, `for i in a..=b` (bounds evaluated once), `for x in xs`
+  (list), and `for k, v in map` are core forms with block-scoped loop
+  variables. A loop body may not mutate the list or map it is walking. The
+  list/map must be a declared name.
 - List indices are one-based by default (Scratch's convention). A project can
   set `[project] index_base = 0` in `raven.toml`; then `xs[i]`, `xs.at(i)`,
   `insert`, `remove`, `index_of` and `for x in xs` use zero-based positions

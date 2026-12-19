@@ -114,12 +114,16 @@ Scratch blocks still use Scratch's one-based lists:
 
 Operations include indexing with `xs[i]` or `xs.at(i)`, `xs.first()`,
 `xs.last()`, `xs.text()`, `xs.len()`, and the statement methods `push(v)`,
-`pop()`, `insert(i, v)`, `remove(i)` and `clear()`. `pop()` is a statement; to
-keep the popped value, assign it to a declared scalar in the same way as other
-list methods. `index_of(v)` returns the item's position in the project's index
-base, or `0` in a one-based project and `-1` in a zero-based project when the
-value is absent. The index base applies to `xs[i]`, `at`, `insert`, `remove`,
-`index_of` and `for x in xs`; `.first()` and `.last()` are unaffected.
+`pop()`, `insert(i, v)`, `set(i, v)`, `remove(i)`, `clear()`, `reverse()` and
+`extend(other)`. `set` replaces one item; `reverse` reverses the list in place;
+`extend` appends the items of another list with the same element type.
+`pop()` is a statement; to keep the popped value, assign it to a declared
+scalar in the same way as other list methods. `index_of(v)` returns the item's
+position in the project's index base, or `0` in a one-based project and `-1` in
+a zero-based project when the value is absent. The index base applies to
+`xs[i]`, `at`, `insert`, `set`, `remove`, `index_of` and `for x in xs`;
+`.first()` and `.last()` are unaffected. A `for x in xs` loop uses an internal
+one-based cursor regardless of the project's index base.
 
 List literals initialize fixed runs. Lists whose size can change use the heap.
 Growth is performed by shared helper procedures in the generated raven-asm.
@@ -130,13 +134,28 @@ A map stores alternating key and value cells. Keys and values are scalar types.
 Methods:
 
 - `m.get(k)` returns the value or the empty string when the key is absent;
+- `m.get_or(k, fallback)` returns the value when the key is present, otherwise
+  the evaluated `fallback` without modifying the map;
 - `m.has(k)` checks whether a key exists;
 - `m.set(k, v)` inserts or updates a pair;
 - `m.remove(k)` removes a pair;
 - `m.len()` returns the number of pairs.
 
 Keys are compared with Scratch `=`. A map declaration starts empty, for example
-`let scores: map<str, num> = [];`; pairs are added with `m.set(k, v)`.
+`let scores: map<str, num> = [];`; pairs are added with `m.set(k, v)`. Walk a
+map with `for k, v in scores { ... }`, which visits each pair once in the map's
+stored order.
+
+### Loops and places
+
+A `for` loop opens a block scope for its variables. A range's start and end are
+evaluated once before the first turn; assigning to the loop variable inside the
+body does not move the counter. The body may not change the list or map that the
+loop is walking, by indexed assignment, field assignment, a mutating method or
+a call to a function that can write it: the loop reads that container throughout
+the body. A function that only reads the container may be called. Iterate over
+another list or map, or collect changes separately and apply them after the
+loop.
 
 ### Structs
 

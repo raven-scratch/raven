@@ -4,8 +4,8 @@
 //! decided from the token stream alone is decided here — including the rewrite
 //! that keeps the surface grammar small:
 //!
-//! * `while c { … }` and `for i in a..b { … }` become calls to `while_loop` and
-//!   `for_range`.
+//! * `while c { … }` and `loop { … }` become calls to `while_loop` and
+//!   `loop_forever`. `for` is a real statement form lowered by the compiler.
 //!
 //! `x += e` is not rewritten into a macro, because a Scratch variable and a VMS
 //! cell change by different blocks; it becomes the core node
@@ -1269,51 +1269,62 @@ impl Parser<'_> {
 
     fn for_stmt(&mut self) -> Result<Stmt> {
         let start = self.expect_kw(Kw::For)?.span;
-        let var = self.expect_ident("a loop variable")?;
-        self.expect_kw(Kw::In)?;
-        let source = self.expr()?;
-        // Three shapes, one keyword: a half-open range, a closed range, and a
-        // walk over a list.
-        let (name, range) = if self.eat(P::DotDot) {
-            (
-                sugar::FOR,
-                vec![MacroArg::Expr(source), MacroArg::Expr(self.expr()?)],
-            )
-        } else if self.eat(P::DotDotEq) {
-            (
-                sugar::FOR_INCLUSIVE,
-                vec![MacroArg::Expr(source), MacroArg::Expr(self.expr()?)],
-            )
-        } else {
-            // `for x in items` reads the list's length on every turn, so the
-            // list is named rather than computed.
-            let Expr::Name(path) = &source else {
-                return Err(self.for_shape_error(source.span()));
-            };
-            if !path.is_single() {
-                return Err(self.for_shape_error(source.span()));
+        let mut vars = vec![self.expect_ident("a loop variable")?];
+        if self.eat(P::Comma) {
+            let value = self.expect_ident("a map value variable")?;
+            if value.name == vars[0].name {
+                return Err(self
+                    .err(
+                        value.span,
+                        format!("duplicate loop variable `{}`", value.name),
+                    )
+                    .note(
+                        "name the key and the value differently, as in `for k, v in table { … }`",
+                    ));
             }
-            (sugar::FOR_EACH, vec![MacroArg::Expr(source)])
+            vars.push(value);
+        }
+        self.expect_kw(Kw::In)?;
+        let from = self.expr()?;
+        // Three shapes, one keyword: a half-open range, a closed range, and a
+        // walk over a list or map.
+        let range = |parser: &mut Self, inclusive: bool| -> Result<ForSource> {
+            if vars.len() != 1 {
+                return Err(parser
+                    .err(start, "a range loop binds one variable")
+                    .note("write `for i in 0..10 { … }`")
+                    .note("a map is walked with `for k, v in map { … }`"));
+            }
+            let to = parser.expr()?;
+            Ok(ForSource::Range {
+                start: from.clone(),
+                end: to,
+                inclusive,
+            })
+        };
+        let source = if self.eat(P::DotDot) {
+            range(self, false)?
+        } else if self.eat(P::DotDotEq) {
+            range(self, true)?
+        } else {
+            ForSource::Each(from)
         };
         if !self.at_punct(P::LBrace) {
             return Err(self.for_shape_error(self.span()));
         }
         let body = self.block()?;
-        let mut args = vec![MacroArg::Ident(var)];
-        args.extend(range);
-        args.push(MacroArg::Block(body));
-        Ok(Stmt::Macro(MacroCall {
-            name: Ident::new(name, start),
-            args,
+        Ok(Stmt::For(ForStmt {
+            vars,
+            source,
+            body,
             span: start,
         }))
     }
 
     /// The three shapes a `for` has, for a header that is none of them.
     fn for_shape_error(&self, span: crate::diag::Span) -> raven_scratch::diag::Error {
-        self.err(span, "a `for` loop counts a range or walks a list")
-            .note("write `for i in 0..10 { … }`, `for i in 0..=10 { … }` or `for x in items { … }`")
-            .note("a walked list is its name, so `for x in items { … }` rather than an expression")
+        self.err(span, "a `for` loop walks a range, a list or a map")
+            .note("write `for i in 0..10 { … }`, `for i in 0..=10 { … }`, `for x in items { … }` or `for k, v in table { … }`")
     }
 
     fn match_stmt(&mut self) -> Result<Stmt> {
