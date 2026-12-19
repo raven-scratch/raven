@@ -38,14 +38,17 @@ sprite "Player" {
 - **Green-flag initialization.** Top-level `let` initializers run once in a
   generated stage bootstrap before user `on flag_clicked` scripts, which are
   started by an internal broadcast after initialization.
-- **Owned places.** Scalars copy; lists, maps and structs are owned places.
-  Block-local structs move when assigned as a whole, while top-level state and
-  field reads stay usable.
-- **Functions.** `fn` is the one run-time callable. It takes scalar parameters,
-  may declare a return type (`num`, `str`, `bool` or a struct, including nested
-  structs), and lowers to a Scratch custom block with VMS result cells or a
-  result frame. Without a return type it is a procedure. `warp` is an optional
-  modifier after the parameters; without it the block yields normally.
+- **Owned places.** Scalars and dropdown values copy; lists, maps and structs
+  are owned places. Block-local structs move when assigned as a whole, while
+  top-level state and field reads stay usable; `clone()` copies without moving.
+  A block `let` may shadow an outer local or parameter.
+- **Functions.** `fn` is the one run-time callable. It takes copy parameters
+  and struct parameters by value, `&T`, or `&mut T`; may declare a return type
+  (`num`, `str`, `bool` or a struct, including nested structs); and lowers to a
+  Scratch custom block with VMS frames for struct arguments/results. Calls
+  check borrows across all arguments, and `&mut` changes are copied back.
+  Without a return type it is a procedure. `warp` is an optional modifier after
+  the parameters; without it the block yields normally.
 - **Assets.** Costumes and sounds keep the `costume "name" = "path";` /
   `sound "name" = "path";` form and take metadata as Rust-style attributes:
   `#[center(x, y)]`, `#[bitmap_resolution(n)]`, `#[format("wav")]`, `#[rate(n)]`,

@@ -3647,6 +3647,211 @@ fn ownership_is_per_block_and_shadowing_starts_fresh() {
 }
 
 #[test]
+fn a_struct_parameter_is_passed_by_value_and_moves_the_argument() {
+    let project = Project::new("struct-param-value").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Point { x: num, y: num }
+            fn get_x(p: Point) -> num { p.x }
+            on flag_clicked {
+                let a = Point { x: 4, y: 5 };
+                looks::say(get_x(a));
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("proc get_x()"), "{asm}");
+    assert!(asm.contains("get_x;"), "{asm}");
+    let _ = project.build();
+
+    let moved = Project::new("struct-param-moved").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Point { x: num, y: num }
+            fn get_x(p: Point) -> num { p.x }
+            on flag_clicked {
+                let a = Point { x: 4, y: 5 };
+                looks::say(get_x(a));
+                looks::say(a.x);
+            }
+        }"#,
+    );
+    expect_error_contains(&moved, "`a` is used after it was moved");
+}
+
+#[test]
+fn shared_and_mutable_struct_parameters_borrow_places() {
+    let project = Project::new("struct-borrow").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Point { x: num, y: num }
+            fn total(p: &Point) -> num { p.x + p.y }
+            fn bump(p: &mut Point) { p.x = p.x + 1; }
+            on flag_clicked {
+                let a = Point { x: 1, y: 2 };
+                bump(a);
+                bump(a);
+                looks::say(total(a));
+                looks::say(total(a));
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("proc total()"), "{asm}");
+    assert!(asm.contains("proc bump()"), "{asm}");
+    let _ = project.build();
+
+    let shared_write = Project::new("struct-shared-write").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Point { x: num, y: num }
+            fn bad(p: &Point) { p.x = 3; }
+            on flag_clicked {
+                let a = Point { x: 1, y: 2 };
+                bad(a);
+            }
+        }"#,
+    );
+    expect_error_contains(&shared_write, "behind a shared `&` reference");
+
+    let shared_to_mutable = Project::new("struct-shared-to-mutable").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Point { x: num, y: num }
+            fn bump(p: &mut Point) { p.x = p.x + 1; }
+            fn relay(p: &Point) { bump(p); }
+            on flag_clicked {
+                let a = Point { x: 1, y: 2 };
+                relay(a);
+            }
+        }"#,
+    );
+    expect_error_contains(
+        &shared_to_mutable,
+        "cannot borrow `p` as mutable because it is behind a shared `&` reference",
+    );
+}
+
+#[test]
+fn call_arguments_are_borrow_checked_across_the_whole_call() {
+    let show = |name: &str, source: &str| {
+        Project::new(name).sprite(
+            "A",
+            &format!(
+                r#"sprite "A" {{
+                    struct Point {{ x: num, y: num }}
+                    struct Pair {{ left: Point, right: Point }}
+                    fn read_twice(a: &Point, b: &Point) -> num {{ a.x + b.x }}
+                    fn move_then_borrow(a: Point, b: &Point) -> num {{ a.x + b.x }}
+                    fn borrow_then_move(a: &Point, b: Point) -> num {{ a.x + b.x }}
+                    fn two_mutable(a: &mut Point, b: &mut Point) {{ a.x = b.x; }}
+                    fn read_write(a: &Point, b: &mut Point) {{ b.x = a.x; }}
+                    on flag_clicked {{
+                        let p = Point {{ x: 1, y: 2 }};
+                        let pair = Pair {{
+                            left: Point {{ x: 0, y: 0 }},
+                            right: Point {{ x: 0, y: 0 }},
+                        }};
+                        {source}
+                    }}
+                }}"#,
+                source = source
+            ),
+        )
+    };
+    let shared_twice = show("borrow-shared-twice", "looks::say(read_twice(p, p));");
+    assert!(
+        shared_twice.expand().contains("read_twice"),
+        "shared reads are allowed"
+    );
+
+    let mutable_twice = show("borrow-mut-twice", "two_mutable(p, p);");
+    expect_error_contains(
+        &mutable_twice,
+        "cannot borrow `p` as mutable more than once at a time",
+    );
+
+    let shared_then_mutable = show("borrow-shared-mut", "read_write(p, p);");
+    expect_error_contains(
+        &shared_then_mutable,
+        "cannot borrow `p` as mutable because it is also borrowed as immutable",
+    );
+
+    let moved_then_borrowed = show("borrow-move-first", "looks::say(move_then_borrow(p, p));");
+    expect_error_contains(
+        &moved_then_borrowed,
+        "cannot borrow `p` because it was moved",
+    );
+
+    let borrowed_then_moved = show("borrow-move-second", "looks::say(borrow_then_move(p, p));");
+    expect_error_contains(
+        &borrowed_then_moved,
+        "cannot move `p` because it is borrowed",
+    );
+
+    let same_field = show("borrow-field-root", "read_write(pair.left, pair.right);");
+    expect_error_contains(
+        &same_field,
+        "as mutable because it is also borrowed as immutable",
+    );
+}
+
+#[test]
+fn clone_copies_a_struct_without_moving_it() {
+    let project = Project::new("struct-clone").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Point { x: num, y: num }
+            fn get_x(p: Point) -> num { p.x }
+            on flag_clicked {
+                let a = Point { x: 1, y: 2 };
+                let b = a.clone();
+                looks::say(b.x);
+                looks::say(a.x);
+                looks::say(get_x(a.clone()));
+                looks::say(a.y);
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("proc get_x()"), "{asm}");
+    let _ = project.build();
+}
+
+#[test]
+fn a_function_parameter_can_be_a_typed_menu_value() {
+    let project = Project::new("menu-param").sprite(
+        "A",
+        r#"sprite "A" {
+            costume "idle" = "assets/blank.svg";
+            fn show(c: Costume) { looks::switch_costume_to(c); }
+            on flag_clicked {
+                show(Costume::from("idle"));
+                let c = Costume::from("idle");
+                show(c);
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("proc show(c: str)"), "{asm}");
+    assert!(
+        asm.contains("looks_switchcostumeto(argument_reporter_string_number(\"c\"))"),
+        "{asm}"
+    );
+    let _ = project.build();
+
+    let bad = Project::new("menu-param-raw").sprite(
+        "A",
+        r#"sprite "A" {
+            costume "idle" = "assets/blank.svg";
+            fn show(c: Costume) { looks::switch_costume_to(c); }
+            on flag_clicked { show("idle"); }
+        }"#,
+    );
+    expect_error_contains(&bad, "`c` must be `Costume`, found `str`");
+}
+
+#[test]
 fn an_fn_that_returns_a_struct_is_a_place_in_a_let_and_an_error_as_a_value() {
     let project = Project::new("fn-struct-let").sprite(
         "A",

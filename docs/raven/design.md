@@ -76,11 +76,12 @@ operations. State is declared with `let` and `const`, using the types
   `let` bindings may shadow outer local bindings. A `let` inside an `fn` body
   is block-scoped in the same way.
 - A `let` inside an `fn` uses one cell per declaration rather than a per-call
-  stack cell. A recursive `fn` that returns a value is rejected, so a result
-  frame cannot re-enter itself; a recursive void `fn` is accepted only without
-  VMS-cell allocations in its body. Two scripts in one target that call the same
-  yielding `fn` concurrently still share its cells. Pass the value as a parameter or use
-  top-level state when calls need independent storage.
+  stack cell. A recursive `fn` that returns a value or takes a struct parameter
+  is rejected, so its frame cannot re-enter itself; a recursive void `fn`
+  without struct parameters is accepted only without VMS-cell allocations in
+  its body. Struct parameters use per-call VMS frames. Two scripts in one target
+  that call the same yielding `fn` concurrently still share its non-frame
+  cells.
 
 ## Types and values
 
@@ -168,13 +169,17 @@ hygienically, and has a cycle check and an expansion depth limit. A bare
 In 1.0 they are accepted only before `costume` and `sound` declarations; all
 other uses are diagnosed.
 
-`fn` is the run-time callable abstraction. It takes scalar parameters, has a
-statement body and optional tail expression, an optional `warp`, and may
-declare a return type: `num`, `str`, `bool` or a struct (including nested
-structs). An `fn` without a return type is a procedure with no result. Every
-`fn` is emitted once per target that calls it as one Scratch custom block taking
-scalar parameters; `warp` maps to Scratch's run-without-screen-refresh setting
-and is off unless written.
+`fn` is the run-time callable abstraction. It takes copy parameters (`num`,
+`str`, `bool`, menu values) and struct parameters (`p: T` by value, `p: &T`
+shared borrow, or `p: &mut T` mutable borrow), has a statement body and optional
+tail expression, an optional `warp`, and may declare a return type: `num`,
+`str`, `bool` or a struct (including nested structs). An `fn` without a return
+type is a procedure with no result. Every `fn` is emitted once per target that
+calls it as one Scratch custom block taking the copy parameters; struct
+parameters and results travel through VMS frames. Borrowed arguments are copied
+in, `&mut` is copied back after the call, and calls check borrows across all
+arguments with a whole-variable rule. `warp` maps to Scratch's
+run-without-screen-refresh setting and is off unless written.
 
 A call to a value-returning `fn` uses the custom block plus VMS cells: one
 result cell for a scalar, or a result frame of cells for a struct.

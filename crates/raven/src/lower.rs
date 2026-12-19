@@ -535,7 +535,9 @@ impl Globals {
                         format!("`{name}` is declared in a module without `pub`"),
                     ))
                     .note("a module has no target, so every item it declares must be `pub`")
-                    .note("write `pub` for an item other files may import, or move it into a target"));
+                    .note(
+                        "write `pub` for an item other files may import, or move it into a target",
+                    ));
                 }
                 match &item {
                     Item::Var(var) => {
@@ -649,9 +651,7 @@ impl Globals {
                             {
                                 globals.stage_costumes.push(costume.name.clone());
                             }
-                            Item::Sound(sound)
-                                if !globals.stage_sounds.contains(&sound.name) =>
-                            {
+                            Item::Sound(sound) if !globals.stage_sounds.contains(&sound.name) => {
                                 globals.stage_sounds.push(sound.name.clone());
                             }
                             _ => {}
@@ -1919,9 +1919,32 @@ impl MacroDef {
 
 /// A run-time function, lowered to a hidden custom block over the VMS.
 #[derive(Clone, Debug)]
+struct ParamInfo {
+    name: String,
+    ty: Ty,
+    mode: ast::ParamMode,
+    /// The Scratch custom-block argument that carries a Copy value. A struct
+    /// parameter is passed through its frame cells instead, so it has none.
+    scratch: Option<Scalar>,
+}
+
+impl ParamInfo {
+    fn is_frame(&self) -> bool {
+        matches!(self.ty, Ty::Struct(_))
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ParamSlot {
+    param: ParamInfo,
+    offset: Option<usize>,
+    size: usize,
+}
+
+#[derive(Clone, Debug)]
 struct FuncInfo {
     name: String,
-    params: Vec<(String, Scalar)>,
+    params: Vec<ParamInfo>,
     /// `None` for a function used for its effects.
     ret: Option<Ty>,
     /// Whether the custom block runs without screen refreshes.
@@ -1940,6 +1963,17 @@ struct FuncInfo {
 struct Local {
     addr: Addr,
     ty: Ty,
+    access: Access,
+}
+
+/// How a binding may be used. A block-local `let` owns its value; a `&T`
+/// parameter may only be read, and a `&mut T` parameter may be read and
+/// written but not moved out of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Access {
+    Own,
+    Shared,
+    Mutable,
 }
 
 /// A field of a declared struct, with the cell offset the layout gave it.
@@ -2046,16 +2080,18 @@ fn block_returns(stmts: &[Stmt]) -> bool {
     })
 }
 
-fn param_list(params: &[(String, Scalar)]) -> Vec<rasm::Param> {
+fn param_list(params: &[ParamInfo]) -> Vec<rasm::Param> {
     params
         .iter()
-        .map(|(param, kind)| rasm::Param {
-            name: param.clone(),
-            kind: match kind {
-                Scalar::Str => raven_asm::ast::ParamKind::String,
-                Scalar::Num => raven_asm::ast::ParamKind::Number,
-                Scalar::Bool => raven_asm::ast::ParamKind::Boolean,
-            },
+        .filter_map(|param| {
+            param.scratch.map(|kind| rasm::Param {
+                name: param.name.clone(),
+                kind: match kind {
+                    Scalar::Str => raven_asm::ast::ParamKind::String,
+                    Scalar::Num => raven_asm::ast::ParamKind::Number,
+                    Scalar::Bool => raven_asm::ast::ParamKind::Boolean,
+                },
+            })
         })
         .collect()
 }
@@ -2127,6 +2163,8 @@ struct Unit<'a> {
     pre: Vec<rasm::Stmt>,
     /// The return cell of each value-returning function in this target.
     ret_cells: HashMap<String, usize>,
+    /// The base cell of each function's struct parameters, allocated on first use.
+    param_frames: HashMap<String, usize>,
     /// How many expansions are open right now.
     macro_depth: usize,
     /// The macros whose definitions reach themselves, and a chain that says how.
@@ -2175,6 +2213,7 @@ impl<'a> Unit<'a> {
             out_heap: None,
             pre: Vec::new(),
             ret_cells: HashMap::new(),
+            param_frames: HashMap::new(),
             macro_depth: 0,
             macro_cycles: HashMap::new(),
             fn_context: None,
@@ -2233,7 +2272,7 @@ impl<'a> Unit<'a> {
                                     var.name.name
                                 ),
                             )
-                            .note("raven has no shadowing; rename one of the two"),
+                            .note("top-level names share one namespace; a block-local `let` may shadow an outer binding, but two top-level declarations may not share a name"),
                     ));
                 }
                 if self.locals.iter().any(|v| v.name == var.name.name) {
@@ -2257,6 +2296,7 @@ impl<'a> Unit<'a> {
                         Local {
                             addr: Addr::cell(base, Arena::Vms),
                             ty: info.ty,
+                            access: Access::Own,
                         },
                     );
                     for offset in 0..layout.size {
@@ -2296,6 +2336,7 @@ impl<'a> Unit<'a> {
                         Local {
                             addr: Addr::cell(cell, Arena::Vms),
                             ty: info.ty,
+                            access: Access::Own,
                         },
                     );
                     self.bootstrap
@@ -2329,26 +2370,57 @@ impl<'a> Unit<'a> {
                 }
                 let mut params = Vec::with_capacity(decl.params.len());
                 for param in &decl.params {
-                    let scalar = match param.ty {
-                        Ty::Num => Scalar::Num,
-                        Ty::Str => Scalar::Str,
-                        Ty::Bool => Scalar::Bool,
-                        other => {
-                            let error = source
-                                .error(
-                                    param.name.span.pos,
-                                    format!(
-                                        "`fn` parameter `{}` is `{}`, which is not a value",
-                                        param.name.name,
-                                        other.name()
-                                    ),
-                                )
-                                .span(param.name.span.len.max(1))
-                                .note("an `fn` parameter is copied into a Scratch custom-block argument, so it must be `num`, `str` or `bool`");
-                            return Err(Error::new(error));
+                    match param.ty {
+                        Ty::List(_) | Ty::Map(_, _) => {
+                            return Err(Error::new(
+                                source
+                                    .error(
+                                        param.name.span.pos,
+                                        format!(
+                                            "`fn` parameter `{}` is `{}`, which is not a value",
+                                            param.name.name,
+                                            param.ty.name()
+                                        ),
+                                    )
+                                    .span(param.name.span.len.max(1))
+                                    .note("a list or map is a declaration in the VMS; pass its scalars or a struct frame instead"),
+                            ));
                         }
+                        Ty::Struct(_) => {
+                            // A frame is copied into the function's parameter
+                            // cells by the caller; it is not a Scratch input.
+                        }
+                        other => {
+                            if param.mode != ast::ParamMode::Value {
+                                return Err(Error::new(
+                                    source
+                                        .error(
+                                            param.name.span.pos,
+                                            format!(
+                                                "`{}` is `{}`, which is Copy, so it is passed by value",
+                                                param.name.name,
+                                                other.name()
+                                            ),
+                                        )
+                                        .span(param.name.span.len.max(1))
+                                        .note("remove `&` or `&mut`: scalars and dropdown values are copied into the custom block"),
+                                ));
+                            }
+                        }
+                    }
+                    let scratch = match param.ty {
+                        Ty::Num => Some(Scalar::Num),
+                        Ty::Str => Some(Scalar::Str),
+                        Ty::Bool => Some(Scalar::Bool),
+                        Ty::Menu(_) => Some(Scalar::Str),
+                        Ty::Struct(_) | Ty::List(_) | Ty::Map(_, _) => None,
                     };
-                    params.push((param.name.name.clone(), scalar));
+                    params.push(ParamInfo {
+                        name: param.name.name.clone(),
+                        ty: param.ty,
+                        mode: param.mode,
+                        scratch,
+                    });
                 }
                 if let Some(ret) = decl.ret {
                     if matches!(ret, Ty::List(_) | Ty::Map(_, _)) {
@@ -2490,19 +2562,28 @@ impl<'a> Unit<'a> {
     /// lowered, because its VMS cell would be shared by every call.
     fn reject_recursive_returning_fns(&self) -> Result<()> {
         for (name, info) in &self.funcs {
-            if info.ret.is_none() {
+            let frame_param = info.params.iter().find(|param| param.is_frame());
+            if info.ret.is_none() && frame_param.is_none() {
                 continue;
             }
             if let Some(chain) = self.recursion.get(name) {
+                let what = if info.ret.is_some() {
+                    "returns a value".to_string()
+                } else {
+                    format!(
+                        "takes `{}` as a frame parameter",
+                        frame_param.expect("a frame parameter was found").name
+                    )
+                };
                 return Err(Error::new(
                     info.source
                         .error(
                             info.defined_at.pos,
-                            format!("`{name}` is recursive and returns a value"),
+                            format!("`{name}` is recursive and {what}"),
                         )
                         .span(info.defined_at.len.max(1))
                         .note(format!("the call cycle is {}", chain.join(" -> ")))
-                        .note("a returning `fn` keeps its result in one `_vms` cell, shared by every call")
+                        .note("a returning or struct-taking `fn` keeps its frame in `_vms` cells, shared by every call")
                         .note("pass the result through a parameter or top-level `let`, or write the repetition as a loop"),
                 ));
             }
@@ -2750,6 +2831,8 @@ impl<'a> Unit<'a> {
                 continue;
             };
             let params = param_list(&info.params);
+            let slots = self.param_slots(&info)?;
+            let frame_base = self.param_frame_base(&name, &slots);
             let body = info.body.clone();
             let saved = self.fn_context.take();
             let (ret, cell) = match info.ret {
@@ -2773,6 +2856,22 @@ impl<'a> Unit<'a> {
             // it before the bindings introduced by the body go away.
             self.scopes.push(HashMap::new());
             let built: Result<Vec<rasm::Stmt>> = (|| {
+                for slot in &slots {
+                    let (Some(offset), Ty::Struct(_)) = (slot.offset, slot.param.ty) else {
+                        continue;
+                    };
+                    let access = match slot.param.mode {
+                        ast::ParamMode::Value => Access::Own,
+                        ast::ParamMode::Shared => Access::Shared,
+                        ast::ParamMode::Mutable => Access::Mutable,
+                    };
+                    self.bind_with_access(
+                        &slot.param.name,
+                        Addr::cell(frame_base + offset, Arena::Vms),
+                        slot.param.ty,
+                        access,
+                    );
+                }
                 let mut statements = self.stmts(&body, &info.source, &info.params)?;
                 if let Some(tail) = &info.tail {
                     match ret {
@@ -3149,7 +3248,7 @@ impl<'a> Unit<'a> {
         layout: &StructInfo,
         fields: &[(Ident, Expr)],
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
         span: Span,
     ) -> Result<(usize, Vec<rasm::Stmt>)> {
         let arena = self.body_arena();
@@ -3218,7 +3317,7 @@ impl<'a> Unit<'a> {
         want: Ty,
         base: usize,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Vec<rasm::Stmt>> {
         let Ty::Struct(id) = want else {
             unreachable!("struct_into is only called for a struct type");
@@ -3248,7 +3347,43 @@ impl<'a> Unit<'a> {
                 writes.extend(self.copy_cells(temp, base, layout.size));
                 Ok(writes)
             }
+            Expr::Method {
+                receiver,
+                name,
+                args,
+                span: _,
+            } if name.name == "clone" && args.is_empty() => {
+                let (addr, ty) = self.place(receiver, source)?;
+                if ty != want {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                value.span().pos,
+                                format!("expected a `{}`, found `{}`", layout.name, ty.name()),
+                            )
+                            .span(value.span().len.max(1)),
+                    ));
+                }
+                Ok(self.copy_cells(addr.index(), base, layout.size))
+            }
             Expr::Name(_) | Expr::Field { .. } => {
+                if let Some(local) = self.place_root_local(value) {
+                    if local.access != Access::Own {
+                        let name = expr_root_name(value).unwrap_or("value").to_string();
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    value.span().pos,
+                                    format!(
+                                        "cannot move out of `{name}`, which is borrowed"
+                                    ),
+                                )
+                                .span(value.span().len.max(1))
+                                .note("a `&T` or `&mut T` parameter is borrowed, not owned")
+                                .note(format!("call `{name}.clone()` to make an owned copy")),
+                        ));
+                    }
+                }
                 let moved = self.block_local_cell(value);
                 let (addr, ty) = self.place(value, source)?;
                 if ty != want {
@@ -3317,7 +3452,7 @@ impl<'a> Unit<'a> {
                         format!("expected a `{}` value", layout.name),
                     )
                     .span(value.span().len.max(1))
-                    .note("a struct is a place: write a struct literal, name a place of that type, or call an `fn` that returns it"),
+                    .note("a struct is a place: write a struct literal, name a place of that type, call an `fn` that returns it, or copy a place with `.clone()`"),
             )),
         }
     }
@@ -3338,10 +3473,39 @@ impl<'a> Unit<'a> {
             .iter()
             .rev()
             .find_map(|scope| scope.get(name))
+            .filter(|local| local.access == Access::Own)
             .map(|local| {
                 let Addr::Cell { cell, .. } = local.addr;
                 cell
             })
+    }
+
+    /// The local binding a place expression is rooted at, if it is one of this
+    /// function's variables rather than a project-wide declaration.
+    fn place_root_local(&self, expr: &Expr) -> Option<Local> {
+        match expr {
+            Expr::Name(path) if path.is_single() => self.lookup_scope(&path.last().name),
+            Expr::Field { base, .. } => self.place_root_local(base),
+            _ => None,
+        }
+    }
+
+    /// Refuse a write through a shared reference parameter.
+    fn reject_shared_write(&self, name: &str, span: Span, source: &Rc<Source>) -> Result<()> {
+        if let Some(local) = self.lookup_scope(name) {
+            if local.access == Access::Shared {
+                return Err(Error::new(
+                    source
+                        .error(
+                            span.pos,
+                            format!("`{name}` is behind a shared `&` reference, so it cannot be changed"),
+                        )
+                        .span(span.len.max(1))
+                        .note("declare the parameter `&mut` to allow writes through it"),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The cell that holds a function's return value, allocated on first use.
@@ -3364,6 +3528,48 @@ impl<'a> Unit<'a> {
         base
     }
 
+    /// The parameter layout of a function: Scratch-carried Copy arguments and
+    /// frame cells for struct parameters, in declaration order.
+    fn param_slots(&self, info: &FuncInfo) -> Result<Vec<ParamSlot>> {
+        let mut offset = 0;
+        let mut slots = Vec::with_capacity(info.params.len());
+        for param in &info.params {
+            if param.is_frame() {
+                let Ty::Struct(id) = param.ty else {
+                    unreachable!("is_frame means a struct type");
+                };
+                let layout = self.struct_of(id, &info.source, info.defined_at)?;
+                slots.push(ParamSlot {
+                    param: param.clone(),
+                    offset: Some(offset),
+                    size: layout.size,
+                });
+                offset += layout.size;
+            } else {
+                slots.push(ParamSlot {
+                    param: param.clone(),
+                    offset: None,
+                    size: 0,
+                });
+            }
+        }
+        Ok(slots)
+    }
+
+    /// The base of a function's struct-parameter frame, allocated on first use.
+    fn param_frame_base(&mut self, name: &str, slots: &[ParamSlot]) -> usize {
+        let total: usize = slots.iter().map(|slot| slot.size).sum();
+        if total == 0 {
+            return 0;
+        }
+        if let Some(base) = self.param_frames.get(name) {
+            return *base;
+        }
+        let base = self.alloc_cells(total);
+        self.param_frames.insert(name.to_string(), base);
+        base
+    }
+
     /// Copy `count` consecutive VMS cells, field by field.
     fn copy_cells(&self, from: usize, to: usize, count: usize) -> Vec<rasm::Stmt> {
         let arena = self.body_arena();
@@ -3381,8 +3587,12 @@ impl<'a> Unit<'a> {
     }
 
     fn bind(&mut self, name: &str, addr: Addr, ty: Ty) {
+        self.bind_with_access(name, addr, ty, Access::Own);
+    }
+
+    fn bind_with_access(&mut self, name: &str, addr: Addr, ty: Ty, access: Access) {
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.to_string(), Local { addr, ty });
+            scope.insert(name.to_string(), Local { addr, ty, access });
         }
     }
 
@@ -3395,7 +3605,7 @@ impl<'a> Unit<'a> {
         &mut self,
         stmts: &[Stmt],
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Vec<rasm::Stmt>> {
         self.scopes.push(HashMap::new());
         let result = self.stmts(stmts, source, params);
@@ -3612,7 +3822,7 @@ impl<'a> Unit<'a> {
         &mut self,
         stmts: &[Stmt],
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Vec<rasm::Stmt>> {
         let mut out = Vec::new();
         for (index, stmt) in stmts.iter().enumerate() {
@@ -3649,7 +3859,7 @@ impl<'a> Unit<'a> {
         &mut self,
         stmt: &Stmt,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Vec<rasm::Stmt>> {
         let saved = std::mem::take(&mut self.pre);
         let inner = self.stmt_inner(stmt, source, params)?;
@@ -3664,7 +3874,7 @@ impl<'a> Unit<'a> {
         &mut self,
         stmt: &Stmt,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Vec<rasm::Stmt>> {
         match stmt {
             Stmt::Let(decl) => {
@@ -3714,10 +3924,8 @@ impl<'a> Unit<'a> {
                             match &decl.value {
                                 Expr::Name(path) if path.is_single() => {
                                     let name = &path.last().name;
-                                    if let Some((_, kind)) =
-                                        params.iter().find(|(param, _)| param == name)
-                                    {
-                                        Some(Ty::from(*kind))
+                                    if let Some(param) = params.iter().find(|p| &p.name == name) {
+                                        Some(param.ty)
                                     } else {
                                         match self.place(&decl.value, source) {
                                             Ok((_, ty)) if matches!(ty, Ty::Struct(_)) => Some(ty),
@@ -3729,6 +3937,17 @@ impl<'a> Unit<'a> {
                                     Ok((_, ty)) if matches!(ty, Ty::Struct(_)) => Some(ty),
                                     _ => None,
                                 },
+                                Expr::Method {
+                                    receiver,
+                                    name,
+                                    args,
+                                    ..
+                                } if name.name == "clone" && args.is_empty() => {
+                                    match self.place(receiver, source) {
+                                        Ok((_, ty)) if matches!(ty, Ty::Struct(_)) => Some(ty),
+                                        _ => None,
+                                    }
+                                }
                                 _ => None,
                             }
                         }
@@ -4023,7 +4242,7 @@ impl<'a> Unit<'a> {
         &mut self,
         match_stmt: &ast::MatchStmt,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Vec<rasm::Stmt>> {
         // A wildcard is the fallback, so nothing may follow it.
         if let Some(position) = match_stmt.arms.iter().position(|arm| arm.pattern.is_none()) {
@@ -4141,7 +4360,7 @@ impl<'a> Unit<'a> {
         &mut self,
         call: &ast::CallStmt,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Vec<rasm::Stmt>> {
         let single = call.callee.is_single();
 
@@ -4258,53 +4477,289 @@ impl<'a> Unit<'a> {
         call_args: &[Expr],
         span: Span,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Vec<rasm::Stmt>> {
-        let expected: Vec<(String, Ty)> = info
-            .params
-            .iter()
-            .map(|(name, kind)| (name.clone(), Ty::from(*kind)))
-            .collect();
-        self.call_value(name, &expected, call_args, span, source, params)
-    }
-
-    fn call_value(
-        &mut self,
-        name: &str,
-        expected: &[(String, Ty)],
-        call_args: &[Expr],
-        span: Span,
-        source: &Rc<Source>,
-        params: &[(String, Scalar)],
-    ) -> Result<Vec<rasm::Stmt>> {
-        if call_args.len() != expected.len() {
-            return Err(arity_error(name, expected, call_args, span, source));
+        let slots = self.param_slots(info)?;
+        if call_args.len() != slots.len() {
+            let expected: Vec<(String, Ty)> = slots
+                .iter()
+                .map(|slot| (slot.param.name.clone(), slot.param.ty))
+                .collect();
+            return Err(arity_error(name, &expected, call_args, span, source));
         }
-        let mut args = Vec::new();
-        for (index, arg) in call_args.iter().enumerate() {
-            let value = self.expr(arg, source, params)?;
-            expect(
-                &value,
-                expected[index].1,
-                &format!("`{}`", expected[index].0),
-                source,
-            )?;
-            args.push(value.expr);
+        self.check_call_borrows(&slots, call_args, source)?;
+        let frame_base = self.param_frame_base(name, &slots);
+        let has_frames = slots.iter().any(|slot| slot.offset.is_some());
+        let last_frame = slots.iter().rposition(|slot| slot.offset.is_some());
+        let mut setup: Vec<rasm::Stmt> = Vec::new();
+        let mut operands: Vec<rasm::Expr> = Vec::new();
+        let mut copy_back: Vec<(usize, usize, usize)> = Vec::new();
+        for (index, (slot, arg)) in slots.iter().zip(call_args).enumerate() {
+            if let Some(offset) = slot.offset {
+                let target = frame_base + offset;
+                let mark = self.pre.len();
+                let writes = if slot.param.mode == ast::ParamMode::Value {
+                    self.struct_into(arg, slot.param.ty, target, source, params)?
+                } else {
+                    self.borrow_into(arg, slot.param.ty, target, source)?
+                };
+                let late = self.pre.split_off(mark);
+                setup.extend(late);
+                setup.extend(writes);
+                if slot.param.mode == ast::ParamMode::Mutable {
+                    let (addr, _) = self.place(arg, source)?;
+                    copy_back.push((target, addr.index(), slot.size));
+                }
+            } else {
+                let mark = self.pre.len();
+                let value = self.expr(arg, source, params)?;
+                expect(
+                    &value,
+                    slot.param.ty,
+                    &format!("`{}`", slot.param.name),
+                    source,
+                )?;
+                let late = self.pre.split_off(mark);
+                setup.extend(late);
+                if has_frames && last_frame.is_some_and(|last| index < last) {
+                    let (temp, init) = self.temp_cell(value.expr);
+                    setup.push(init);
+                    operands.push(temp.read());
+                } else {
+                    operands.push(value.expr);
+                }
+            }
         }
-        if !self.emitted.contains(name) {
+        if !self.emitted.contains(name) && !self.pending.iter().any(|pending| pending == name) {
             self.pending.push(name.to_string());
         }
-        Ok(vec![mk_stmt(name, args)])
+        setup.push(mk_stmt(name, operands));
+        for (from, to, count) in copy_back {
+            setup.extend(self.copy_cells(from, to, count));
+        }
+        Ok(setup)
+    }
+
+    /// Copy a borrowed argument into the callee frame without moving it.
+    ///
+    /// `&T` and `&mut T` parameters receive a copy of the caller's cells; the
+    /// borrow checker has already checked the place and the conflict rules.
+    fn borrow_into(
+        &mut self,
+        value: &Expr,
+        want: Ty,
+        base: usize,
+        source: &Rc<Source>,
+    ) -> Result<Vec<rasm::Stmt>> {
+        let Ty::Struct(id) = want else {
+            unreachable!("borrow_into is only called for a struct type");
+        };
+        let layout = self.struct_of(id, source, value.span())?;
+        let (addr, ty) = self.place(value, source)?;
+        if ty != want {
+            return Err(Error::new(
+                source
+                    .error(
+                        value.span().pos,
+                        format!("expected a `{}`, found `{}`", layout.name, ty.name()),
+                    )
+                    .span(value.span().len.max(1)),
+            ));
+        }
+        Ok(self.copy_cells(addr.index(), base, layout.size))
+    }
+
+    /// Check the borrows a call makes over its struct arguments.
+    ///
+    /// The check is deliberately conservative and whole-root: two arguments
+    /// that reach the same variable conflict even if they name different
+    /// fields. Borrows live only for the call, so a conflict is completely
+    /// decided here.
+    fn check_call_borrows(
+        &self,
+        slots: &[ParamSlot],
+        call_args: &[Expr],
+        source: &Rc<Source>,
+    ) -> Result<()> {
+        #[derive(Default)]
+        struct State {
+            shared: usize,
+            mutable: bool,
+            moved: bool,
+        }
+        let mut states: HashMap<usize, State> = HashMap::new();
+        for (slot, arg) in slots.iter().zip(call_args) {
+            if !slot.param.is_frame() {
+                continue;
+            }
+            let mode = slot.param.mode;
+            let root_name = expr_root_name(arg).map(str::to_string);
+            if mode != ast::ParamMode::Value {
+                let Some(root_name) = root_name.clone() else {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                arg.span().pos,
+                                format!(
+                                    "this argument is passed by `{}` reference, so it must name a place",
+                                    match mode {
+                                        ast::ParamMode::Shared => "&",
+                                        ast::ParamMode::Mutable => "&mut",
+                                        ast::ParamMode::Value => "value",
+                                    }
+                                ),
+                            )
+                            .span(arg.span().len.max(1))
+                            .note("pass a variable or one of its fields"),
+                    ));
+                };
+                if self.place_root_local(arg).is_none() {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                arg.span().pos,
+                                format!("`{root_name}` is not a place that can be borrowed"),
+                            )
+                            .span(arg.span().len.max(1)),
+                    ));
+                }
+            }
+            let Some(root_name) = root_name else {
+                continue;
+            };
+            let Some(local) = self.place_root_local(arg) else {
+                continue;
+            };
+            let Addr::Cell {
+                cell: root_cell, ..
+            } = local.addr;
+            let direct = matches!(arg, Expr::Name(path) if path.is_single());
+            let state = states.entry(root_cell).or_default();
+            match mode {
+                ast::ParamMode::Value => {
+                    if direct && local.access != Access::Own {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    arg.span().pos,
+                                    format!("cannot move out of `{root_name}`, which is borrowed"),
+                                )
+                                .span(arg.span().len.max(1))
+                                .note("call `.clone()` to make an owned copy"),
+                        ));
+                    }
+                    if direct
+                        && self
+                            .scopes
+                            .iter()
+                            .rev()
+                            .any(|scope| scope.contains_key(&root_name))
+                    {
+                        if state.moved {
+                            return Err(Error::new(
+                                source
+                                    .error(
+                                        arg.span().pos,
+                                        format!(
+                                            "`{root_name}` is moved more than once in this call"
+                                        ),
+                                    )
+                                    .span(arg.span().len.max(1)),
+                            ));
+                        }
+                        if state.mutable || state.shared > 0 {
+                            return Err(Error::new(
+                                source
+                                    .error(
+                                        arg.span().pos,
+                                        format!("cannot move `{root_name}` because it is borrowed"),
+                                    )
+                                    .span(arg.span().len.max(1)),
+                            ));
+                        }
+                        state.moved = true;
+                    }
+                }
+                ast::ParamMode::Shared => {
+                    if state.moved {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    arg.span().pos,
+                                    format!("cannot borrow `{root_name}` because it was moved"),
+                                )
+                                .span(arg.span().len.max(1)),
+                        ));
+                    }
+                    if state.mutable {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    arg.span().pos,
+                                    format!(
+                                        "cannot borrow `{root_name}` as immutable because it is also borrowed as mutable"
+                                    ),
+                                )
+                                .span(arg.span().len.max(1)),
+                        ));
+                    }
+                    state.shared += 1;
+                }
+                ast::ParamMode::Mutable => {
+                    if local.access == Access::Shared {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    arg.span().pos,
+                                    format!(
+                                        "cannot borrow `{root_name}` as mutable because it is behind a shared `&` reference"
+                                    ),
+                                )
+                                .span(arg.span().len.max(1)),
+                        ));
+                    }
+                    if state.moved {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    arg.span().pos,
+                                    format!("cannot borrow `{root_name}` as mutable because it was moved"),
+                                )
+                                .span(arg.span().len.max(1)),
+                        ));
+                    }
+                    if state.mutable {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    arg.span().pos,
+                                    format!("cannot borrow `{root_name}` as mutable more than once at a time"),
+                                )
+                                .span(arg.span().len.max(1)),
+                        ));
+                    }
+                    if state.shared > 0 {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    arg.span().pos,
+                                    format!(
+                                        "cannot borrow `{root_name}` as mutable because it is also borrowed as immutable"
+                                    ),
+                                )
+                                .span(arg.span().len.max(1)),
+                        ));
+                    }
+                    state.mutable = true;
+                }
+            }
+        }
+        Ok(())
     }
 
     // -- expressions ------------------------------------------------------
 
-    fn expr(
-        &mut self,
-        expr: &Expr,
-        source: &Rc<Source>,
-        params: &[(String, Scalar)],
-    ) -> Result<Typed> {
+    fn expr(&mut self, expr: &Expr, source: &Rc<Source>, params: &[ParamInfo]) -> Result<Typed> {
         match expr {
             Expr::Number { text, span } => Ok(Typed {
                 expr: mk_num(text.clone()),
@@ -4435,7 +4890,7 @@ impl<'a> Unit<'a> {
         &mut self,
         path: &ast::Path,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Typed> {
         let span = path.span;
         if path.segments.len() == 2 {
@@ -4485,12 +4940,14 @@ impl<'a> Unit<'a> {
                 span,
             });
         }
-        if let Some((_, kind)) = params.iter().find(|(param, _)| *param == name) {
-            return Ok(Typed {
-                expr: mk_call(kind.argument_reporter(), vec![mk_str(name.clone())]),
-                ty: Ty::from(*kind),
-                span,
-            });
+        if let Some(param) = params.iter().find(|p| p.name == name) {
+            if let Some(kind) = param.scratch {
+                return Ok(Typed {
+                    expr: mk_call(kind.argument_reporter(), vec![mk_str(name.clone())]),
+                    ty: param.ty,
+                    span,
+                });
+            }
         }
         let local = self
             .locals
@@ -4557,7 +5014,7 @@ impl<'a> Unit<'a> {
         to: &str,
         call: &ast::CallExpr,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Typed> {
         let want = if to == "num" { Ty::Num } else { Ty::Str };
         let [arg] = call.args.as_slice() else {
@@ -4597,7 +5054,7 @@ impl<'a> Unit<'a> {
         &mut self,
         call: &ast::CallExpr,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Typed> {
         if call.callee.segments.len() == 2 && call.callee.last().name == "from" {
             let prefix = &call.callee.segments[0].name;
@@ -4772,7 +5229,7 @@ impl<'a> Unit<'a> {
         rhs: &Expr,
         span: Span,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Typed> {
         let lhs = self.expr(lhs, source, params)?;
         let rhs = self.expr(rhs, source, params)?;
@@ -4906,7 +5363,7 @@ impl<'a> Unit<'a> {
         parts: &[ast::InterpPart],
         span: Span,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Typed> {
         let mut pieces: Vec<rasm::Expr> = Vec::new();
         for part in parts {
@@ -4949,7 +5406,7 @@ impl<'a> Unit<'a> {
         spec: &BlockSpec,
         args: &[Expr],
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Vec<rasm::Expr>> {
         if args.len() != spec.args.len() {
             return Err(Error::new(
@@ -5108,7 +5565,7 @@ impl<'a> Unit<'a> {
         wire: Wire,
         expr: &Expr,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<rasm::Expr> {
         let canonical = menu::canonical_menu_type(menu_id);
         let domain = menu::domain(menu_id);
@@ -5199,7 +5656,7 @@ impl<'a> Unit<'a> {
         canonical: &'static str,
         call: &ast::CallExpr,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Typed> {
         let Some(menu_id) = menu::representative_menu(canonical) else {
             return Err(Error::new(source.error(
@@ -5700,7 +6157,7 @@ impl<'a> Unit<'a> {
         container: &Container,
         index: &ast::Expr,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<(rasm::Expr, Vec<rasm::Stmt>)> {
         let lowered = self.expr(index, source, params)?;
         expect(&lowered, Ty::Num, "a list index", source)?;
@@ -5924,10 +6381,11 @@ impl<'a> Unit<'a> {
         target: &ast::LValue,
         value: Typed,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Vec<rasm::Stmt>> {
         let name = target.name.name.clone();
         self.reject_unsubstituted(&name, target.name.span, source)?;
+        self.reject_shared_write(&name, target.name.span, source)?;
         match target.path.as_slice() {
             [] => {
                 if let Some(binding) = self.lookup_scope(&name) {
@@ -5974,10 +6432,11 @@ impl<'a> Unit<'a> {
         opcode: &str,
         rhs: rasm::Expr,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Vec<rasm::Stmt>> {
         let name = target.name.name.clone();
         self.reject_unsubstituted(&name, target.name.span, source)?;
+        self.reject_shared_write(&name, target.name.span, source)?;
         match target.path.as_slice() {
             [ast::Accessor::Index(index)] => {
                 let element = self.list_element(&name, source, target.name.span)?;
@@ -6078,7 +6537,7 @@ impl<'a> Unit<'a> {
         &mut self,
         stmt: &ast::MethodStmt,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Vec<rasm::Stmt>> {
         let (_name, container, ty) = self.receiver(&stmt.receiver, source)?;
         let method = stmt.name.name.as_str();
@@ -6170,7 +6629,7 @@ impl<'a> Unit<'a> {
         name: &Ident,
         args: &[Expr],
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Typed> {
         let (_receiver_name, container, ty) = self.receiver(receiver, source)?;
         let method = name.name.as_str();
@@ -6400,7 +6859,7 @@ impl<'a> Unit<'a> {
         &mut self,
         call: &ast::MacroCall,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<(Expansion, Rc<MacroDef>)> {
         let name = call.name.name.clone();
         let candidates = self.macros.get(&name).cloned().unwrap_or_default();
@@ -6615,7 +7074,7 @@ impl<'a> Unit<'a> {
         &mut self,
         stmts: &[Stmt],
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Vec<rasm::Stmt>> {
         self.macro_depth += 1;
         let saved = self.in_macro;
@@ -6631,7 +7090,7 @@ impl<'a> Unit<'a> {
         &mut self,
         expr: &Expr,
         source: &Rc<Source>,
-        params: &[(String, Scalar)],
+        params: &[ParamInfo],
     ) -> Result<Typed> {
         self.macro_depth += 1;
         let result = self.expr(expr, source, params);
@@ -7448,6 +7907,15 @@ fn describe_expr(expr: &Expr) -> String {
         Expr::Field { base, name, .. } => format!("`{}.{}`", describe_expr(base), name.name),
         Expr::Method { name, .. } => format!("`{}`", name.name),
         Expr::Struct { name, .. } => format!("a `{}` literal", name.name),
+    }
+}
+
+/// The variable a place expression is rooted at.
+fn expr_root_name(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Name(path) if path.is_single() => Some(path.last().name.as_str()),
+        Expr::Field { base, .. } => expr_root_name(base),
+        _ => None,
     }
 }
 

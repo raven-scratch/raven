@@ -82,9 +82,11 @@ so an attribute can never silently change the meaning of a function or script.
 
 ## `fn`
 
-`fn` is a function: scalar parameters, an optional `warp`, a statement body
-with an optional tail expression, and an optional return type (`num`, `str`,
-`bool` or a struct, including nested structs):
+`fn` is a function: copy parameters (scalars, dropdown values) and struct
+parameters by value (`p: Point`), shared reference (`p: &Point`), or mutable
+reference (`p: &mut Point`); an optional `warp`; a statement body with an
+optional tail expression; and an optional return type (`num`, `str`, `bool` or
+a struct, including nested structs):
 
 ```rav
 fn square(x: num) -> num { x * x }
@@ -96,20 +98,22 @@ fn origin() -> Point { Point { x: 0, y: 0 } }
 fn move_board(steps: num) warp { ... }
 ```
 
-Parameters and arguments are scalars. `return` and the tail expression are
-checked against the return type; `return;` is only for a void `fn` (one without
-`-> type`). A scalar-returning call is an expression. A struct-returning call is
-a place: it initializes a `let`, is returned, or is another `fn`'s tail; reading
-`p.x` then reads the copied frame. Without `warp`, the custom block runs with
-normal Scratch yielding; `warp` before the body turns on
-run-without-screen-refresh. Each call compiles to a Scratch custom-block call,
-with result cells or a result frame in `_vms`; `raven expand` shows that
-lowering, and `raven-opt` may replace a safe call with its body when that does
-not make the program larger. A recursive `fn` with a return type is rejected
-because its result cell is fixed per declaration; a recursive void `fn` is
-accepted only when it allocates no VMS cells (`let` or a `for` counter), because
-those cells would be shared by every call. See [types](/raven/types) for
-details.
+Parameters are scalars, dropdown values, or structs; a struct is passed by
+value (`p: Point`), borrowed for reading (`p: &Point`), or borrowed mutably
+(`p: &mut Point`). `return` and the tail expression are checked against the
+return type; `return;` is only for a void `fn` (one without `-> type`). A
+scalar-returning call is an expression. A struct-returning call is a place: it
+initializes a `let`, is returned, or is another `fn`'s tail; reading `p.x` then
+reads the copied frame. Without `warp`, the custom block runs with normal
+Scratch yielding; `warp` before the body turns on run-without-screen-refresh.
+Each call compiles to a Scratch custom-block call, with result cells, argument
+frames, or a result frame in `_vms`; `raven expand` shows that lowering, and
+`raven-opt` may replace a safe call with its body when that does not make the
+program larger. A recursive `fn` with a return type or a struct parameter is
+rejected because its frame cells are fixed per declaration; a recursive void
+`fn` without struct parameters is accepted only when it allocates no VMS cells
+(`let` or a `for` counter), because those cells would be shared by every call.
+See [types](/raven/types) for details.
 
 ## Expansion rules
 

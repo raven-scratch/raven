@@ -110,22 +110,29 @@ fn move_board(steps: num, warp_mode: bool) warp { ... }
 fn reset_score() { ... }
 fn clamp(value: num, low: num, high: num) -> num { ... }
 fn square(x: num) -> num { x * x }
+fn distance(a: &Point, b: &Point) -> num { ... }
+fn advance(p: &mut Point) { p.x += 1; }
+fn mirrored(p: Point) -> Point { p.clone() }
 macro twice($x: expr<num>) -> num { $x + $x }
 macro tile($x: expr<num>, $y: expr<num> = 0) -> Point { Point { x: $x, y: $y } }
 let doubled = twice!(21);
 ```
 
-- `fn` is a function. It takes scalar parameters, has a statement body and an
-  optional tail expression, and may declare a return type: `num`, `str`, `bool`
-  or a struct (nested structs included). A `return` statement and a tail
+- `fn` is a function. It takes parameters that are scalars, dropdown values or
+  structs; a struct parameter is written `p: Point` for an owned copy, `p: &Point`
+  for a read borrow, or `p: &mut Point` for a mutable borrow. Copy parameters
+  are never `&`. It has a statement body and an optional tail expression, and
+  may declare a return type: `num`, `str`, `bool` or a struct (nested structs
+  included). A `return` statement and a tail
   expression are both checked against the declared type. A function without a
   return type is void. An optional `warp` keyword after the return type runs
   the custom block without screen refreshes; without it the block yields like
   any Scratch custom block. Calls compile to a Scratch custom block plus VMS
   result cells; a struct-returning call is a place and is only written in a
   `let` initializer, a `return`, or another function's tail. Parameters are
-  scalar-only and list/map returns are refused; see [types](types.md).
-  A recursive `fn` that returns a value is rejected; a recursive void `fn` is
+  struct frames or copy values; list/map parameters and returns are refused; see
+  [types](types.md). A recursive `fn` that returns a value or takes a struct
+  parameter is rejected; a recursive void `fn` without struct parameters is
   accepted only when it allocates no VMS cells in its body (`let` or a `for`
   counter). `raven-opt` may inline a safe call when the result is no larger
   than the call it replaces.
@@ -202,18 +209,29 @@ menu Scratch lets a reporter fill. A raw string is not a dropdown value.
 
 ## Ownership and places
 
-`num`, `str`, `bool` copy. `list<T>`, `map<K, V>` and `struct` are owned places:
-they cannot be assigned, compared, or passed to a procedure or function.
-Lists and maps are created by their declaration and mutated through methods.
-Structs are created by a `let` initializer, returned by an `fn`, or built as a
-place. A struct-returning call is accepted only where a place is made (`let`,
-`return`, or a tail expression).
+`num`, `str`, `bool` and dropdown values copy. `list<T>`, `map<K, V>` and
+`struct` are owned places: a list or map cannot be assigned, compared, or
+passed to a function. Lists and maps are created by their declaration and
+mutated through methods. Structs are created by a `let` initializer, returned
+by an `fn`, or built as a place. A struct-returning call is accepted only where
+a place is made (`let`, `return`, or a tail expression).
 
 A block-local struct binding follows a move rule. Writing `let b: Point = a;`
 moves the whole value out of `a`; `a` is then unusable in that block. Copying
 one field out of a struct does not move the struct. Top-level and shared
 declarations are persistent state, not owning local bindings, so copying from
-them is always allowed. See [types](types.md).
+them is always allowed. `a.clone()` copies an owned struct without moving it.
+
+Struct parameters are copied into a per-call VMS frame. `p: Point` moves a
+block-local argument into that frame (the caller's binding becomes unusable);
+`p: &Point` and `p: &mut Point` borrow the caller's place instead. Borrowed
+arguments are copied in and, for `&mut`, copied back after the call. A call is
+checked as a whole: two `&` borrows of one variable are allowed, but a `&mut`
+borrow cannot overlap another borrow or a move of the same variable. A shared
+`&` parameter rejects field writes and forwarding to `&mut`; a mutable `&mut`
+parameter may write and forward. Borrow conflicts are reported at the call
+site. A block `let` may shadow an outer local or parameter of the same name.
+See [types](types.md).
 
 ## Modules
 

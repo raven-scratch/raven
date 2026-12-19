@@ -45,18 +45,28 @@ pub const RULES: &str = r#"
 # top-level `let` takes its type from the literal initializer when omitted.
 # The only conversions are `num(x)` and `str(x)`, and both are free re-tags. There
 # is no `bool(x)`: write the comparison you meant.
-# `list<T>`, `map<K, V>` and `struct` are owned places: they cannot be assigned,
-# compared, or passed as parameters/results. A list or map is created by its
-# declaration and mutated through methods. A struct field may be another struct,
-# not a list or map. A block-local struct binding moves when assigned as a whole:
+# `list<T>`, `map<K, V>` and `struct` are owned places. A list or map cannot be
+# assigned, compared, passed or returned; it is created by its declaration and
+# mutated through methods. A struct field may be another struct, not a list or
+# map. A block-local struct binding moves when assigned as a whole:
 # `let b: T = a;` moves `a`, and later use of `a` in that block is an error.
-# Reading a field does not move the struct, and top-level/shared declarations
-# remain copyable. An `fn` may return a struct: the returned place is copied into
-# the caller's frame. A struct literal initializes a `let` place, or is the
-# return or tail expression of a struct-returning `fn`.
-# A recursive `fn` with a return type is refused; a recursive void `fn` is
-# allowed only without a `let` (or `for`, which needs a VMS cell) in its body,
-# because every call shares one cell per declaration. Pass values as arguments.
+# Reading a field does not move the struct, top-level/shared declarations remain
+# copyable, and `a.clone()` copies without moving. An `fn` may take a struct by
+# value (`p: Point`), by shared reference (`p: &Point`), or by mutable reference
+# (`p: &mut Point`), and may return a struct. Struct parameters use per-call VMS
+# frames. `&T`/`&mut T` copy the caller's place in, and `&mut T` copies it back
+# after the call. At every call, borrows are checked across all arguments: `&`
+# borrows may repeat, but `&mut` cannot overlap another borrow or a move of the
+# same variable, and a moved or borrowed variable cannot be used as required.
+# The check is whole-variable (fields of one variable share its ownership). A
+# `&T` parameter cannot write or be passed as `&mut T`; a `&mut T` can write and
+# forward. A struct literal initializes a `let` place, or is the return or tail
+# expression of a struct-returning `fn`. A block `let` may shadow an outer local
+# or parameter.
+# A recursive `fn` with a return type or a struct parameter is refused; a
+# recursive void `fn` without struct parameters is allowed only without a `let`
+# (or `for`, which needs a VMS cell) in its body, because every call shares one
+# cell per declaration.
 
 # # Statements
 # There is no `break`, no `continue`, no conditional expression, no `as` cast,
@@ -79,10 +89,11 @@ pub const RULES: &str = r#"
 # A macro call graph is acyclic; expansion stops at 32 levels.
 # A macro parameter used in more than one statement of an expansion must be
 # given an expression that is safe to evaluate more than once.
-# An `fn` has scalar parameters, an optional result type and an optional `warp`
-# modifier (off by default). It is a real Scratch custom block; a returning
-# `fn` also writes its result through VMS cells. Recursive returning `fn`
-# definitions are refused.
+# An `fn` has copy parameters (`num`, `str`, `bool`, menu types) plus optional
+# struct parameters passed by value or `&`/`&mut`, an optional result type and
+# an optional `warp` modifier (off by default). It is a real Scratch custom
+# block; struct parameters and return values use VMS frames. A recursive `fn`
+# with a return type or struct parameters is refused.
 # Module imports must be acyclic.
 
 # # Vanilla Scratch only
@@ -208,9 +219,11 @@ pub const SYNTAX: &str = r#"
 
 # # Definitions
 # `fn name(params) [-> type] [warp] { statements }` is a real Scratch custom
-# block. Parameters are scalars (`num`, `str`, `bool`). A returned value is an
-# optional scalar or struct result carried through VMS cells. `warp` runs the
-# custom block without screen refreshes and is off by default.
+# block. Copy parameters are `num`, `str`, `bool` or a menu type; struct
+# parameters are written `p: T`, `p: &T` or `p: &mut T` and travel in a per-call
+# VMS frame. A returned value is an optional scalar or struct result carried
+# through VMS cells. `warp` runs the custom block without screen refreshes and
+# is off by default.
 # `macro name(params) -> type|stmts { … }` has expression, identifier and
 # statement-block parameters and is expanded at compile time. Trailing `expr`
 # parameters may have defaults; overloads by arity are allowed when their
@@ -279,13 +292,19 @@ pub const TYPES: &str = r#"
 # constructors and uses are checked against the Scratch menu they belong to.
 
 # # Values and places
-# `num`, `str` and `bool` are copyable scalar values.
-# `list<T>`, `map<K, V>` and `struct` are owned places. They cannot be assigned,
-# compared or passed. A struct may be returned by an `fn`, which copies it into
-# the caller's cells. A block-local struct binding moves when assigned as a
-# whole; field reads and top-level/shared declarations remain copyable. Lists
-# and maps are created by a declaration and mutated through methods; a map
-# declaration starts empty with `[]` and adds pairs with `set`.
+# `num`, `str`, `bool` and menu values are copyable scalar values.
+# `list<T>`, `map<K, V>` and `struct` are owned places. A list or map cannot be
+# assigned, compared or passed; it is created by a declaration and mutated
+# through methods. A map declaration starts empty with `[]` and adds pairs with
+# `set`. A struct may be passed to an `fn` by value, as `&T` (shared borrow), or
+# as `&mut T` (mutable borrow), and may be returned. Struct parameters use a
+# per-call VMS frame: by value moves a block-local argument into it; `&`/`&mut`
+# copy the caller's place in, and `&mut` copies it back after the call. `clone()`
+# copies a struct without moving it. A block-local struct binding moves when
+# assigned as a whole; field reads and top-level/shared declarations remain
+# copyable. Calls check borrows across all arguments with a whole-variable rule:
+# `&` may repeat, but `&mut` cannot overlap another borrow or a move of the same
+# variable; `&T` cannot write or be passed as `&mut T`.
 # A list or map has a three-cell handle: base index, length and capacity. Item
 # cells live after the handle, in `_vms` for fixed-size storage or in `_heap`
 # for growable runs.
@@ -309,11 +328,18 @@ pub const TYPES: &str = r#"
 # generated green-flag bootstrap. It is never block-local. `pub` is top-level
 # only.
 # A `let` inside a block is block-scoped inside a script or procedure; it may
-# infer its type from its initializer. A `let` in a script or `fn` is one VMS
-# cell per declaration, reused on each execution. A recursive `fn` that returns a
-# value is rejected, so its result frame is never re-entered while it is in use.
-# A recursive void `fn` is accepted only when it allocates no VMS cells (no `let`
-# or `for` counter) in its body, which would otherwise be shared by every call.
+# infer its type from its initializer and may shadow an outer local or parameter
+# of the same name. A `let` in a script or `fn` is one VMS cell per declaration,
+# reused on each execution. A recursive `fn` that returns a value or takes a
+# struct parameter is rejected, so its frame is never re-entered while in use.
+# A recursive void `fn` without struct parameters is accepted only when it
+# allocates no VMS cells (no `let` or `for` counter) in its body, which would
+# otherwise be shared by every call.
+# References exist only as `fn` parameter modes: there is no `&place` expression
+# and no reference binding, field or return type, so a borrow cannot escape.
+# Struct parameter/result frames are fixed VMS cells, not a reentrant stack:
+# a recursive `fn` with a struct parameter or result is rejected, and two
+# scripts calling the same yielding `fn` at the same time share its frame cells.
 
 # # Purity and macros
 # Every standard-library block is classified pure, sampled or effectful. A macro
@@ -358,9 +384,11 @@ pub const MEMORY: &str = r#"
 # # Locals and procedures
 # A `let` outside an `fn` is lowered to a VMS cell reused on each pass of its
 # block. A `let` inside an `fn` is one VMS cell for the whole function, and a
-# recursive `fn` may not declare one. An `fn` has scalar parameters, an optional
-# `warp` flag and a VMS result frame when it returns a value: a scalar result is
-# read back into an expression and a struct result into the caller's place.
+# recursive `fn` with frame parameters or a result may not declare one. An `fn`
+# has copy parameters and optional struct parameters in a per-call VMS frame, an
+# optional `warp` flag and a VMS result frame when it returns a value: a scalar
+# result is read back into an expression and a struct result into the caller's
+# place. Borrowed arguments are copied in and `&mut` is copied back.
 
 # # Types and storage
 # A scalar `let` is one fixed cell. A `list` or `map` is a handle plus a
@@ -419,9 +447,10 @@ pub const COSTS: &str = r#"
 # # Definitions
 # Top-level `let` and `const` emit data (top-level `let` also receives a
 # generated green-flag bootstrap write); `fn` emits a `define` script and a call
-# block with `%s`, `%n` or `%b` parameters, optional `warp`, and VMS result
-# cells when it returns a value (one cell for a scalar, a frame of cells for a
-# struct); `macro` emits nothing at run time because it expands at its call site.
+# block with `%s`, `%n` or `%b` parameters for copy values, optional `warp`, VMS
+# frames for struct parameters, and VMS result cells when it returns a value
+# (one cell for a scalar, a frame of cells for a struct); `macro` emits nothing
+# at run time because it expands at its call site.
 "#;
 
 /// `macros` — the one expansion mechanism.
@@ -431,9 +460,9 @@ pub const MACROS: &str = r#"
 # raven has four forms of abstraction:
 #   macro   a compile-time expression or statement substitution with expression,
 #           identifier and block parameters, called with `!`;
-#   fn      a run-time function lowered to a real Scratch custom block with
-#           scalar parameters, optional warp and an optional scalar or struct
-#           result;
+#   fn      a run-time function lowered to a real Scratch custom block with copy
+#           parameters, struct parameters in VMS frames, optional warp and an
+#           optional scalar or struct result;
 #   const   a named literal;
 #   let     stored state (top-level or block-scoped).
 # `macro` disappears at compile time and `raven expand` shows its result. `fn`
@@ -484,14 +513,16 @@ pub const MACROS: &str = r#"
 # hand-written Scratch custom block with no result.
 
 # # Functions
-# `fn name(params) [-> type] [warp] block` emits a real Scratch custom block with
-# scalar parameters. `warp` adds Scratch's run-without-screen-refresh flag and
-# defaults to off. A returning `fn` also uses VMS result cells: a scalar
-# `return` writes the cell and stops the script; a struct `return` copies the
-# place into the caller's result frame. The call is a real custom-block call; an
-# expression call is hoisted before the expression. Recursive returning
-# functions are refused. A function is emitted once per target that calls it and
-# only when called.
+# `fn name(params) [-> type] [warp] block` emits a real Scratch custom block.
+# Copy parameters are Scratch inputs; struct parameters use a per-call VMS
+# frame and must be written `p: T` (by value), `p: &T` (shared borrow) or
+# `p: &mut T` (mutable borrow). `warp` adds Scratch's run-without-screen-refresh
+# flag and defaults to off. A returning `fn` also uses VMS result cells: a
+# scalar `return` writes the cell and stops the script; a struct `return` copies
+# the place into the caller's result frame. The call is a real custom-block
+# call; an expression call is hoisted before the expression. Recursive functions
+# with a result or struct parameter are refused. A function is emitted once per
+# target that calls it and only when called.
 "#;
 
 /// `modules` — files, `use`, visibility and what an import costs.

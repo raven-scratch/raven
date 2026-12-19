@@ -882,10 +882,20 @@ impl Parser<'_> {
                         "every `fn` parameter states its type; write `name: num`",
                     )
                 })?;
+                let mode = if self.eat(P::Amp) {
+                    if self.eat_kw(Kw::Mut) {
+                        ParamMode::Mutable
+                    } else {
+                        ParamMode::Shared
+                    }
+                } else {
+                    ParamMode::Value
+                };
                 let ty = self.ty()?;
                 params.push(TypedParam {
                     name: param_name,
                     ty,
+                    mode,
                     span: param_span,
                 });
                 if !self.eat(P::Comma) {

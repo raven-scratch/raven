@@ -400,7 +400,23 @@ pub struct FnDecl {
 pub struct TypedParam {
     pub name: Ident,
     pub ty: Ty,
+    pub mode: ParamMode,
     pub span: Span,
+}
+
+/// How a function parameter is passed.
+///
+/// Scalars are always `Value`: Scratch copies them into custom-block arguments.
+/// A struct can be owned (`Value`) or borrowed (`&`/`&mut`). A reference is
+/// checked at compile time and has no run-time pointer: the caller copies the
+/// frame in and, for `&mut`, copies it back after the call. That is enough for
+/// Scratch's single-threaded custom-block calls without inventing an address
+/// space the VMS cannot represent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamMode {
+    Value,
+    Shared,
+    Mutable,
 }
 
 /// `macro count_up($times: expr<num>, $body: block) -> stmts { … }`

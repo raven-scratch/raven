@@ -44,6 +44,7 @@ pub enum Kw {
     While,
     For,
     In,
+    Mut,
     Match,
     Return,
     Num,
@@ -85,6 +86,7 @@ impl Kw {
             Kw::While => "while",
             Kw::For => "for",
             Kw::In => "in",
+            Kw::Mut => "mut",
             Kw::Match => "match",
             Kw::Return => "return",
             Kw::Num => "num",
@@ -125,6 +127,7 @@ impl Kw {
             "while" => Kw::While,
             "for" => Kw::For,
             "in" => Kw::In,
+            "mut" => Kw::Mut,
             "match" => Kw::Match,
             "return" => Kw::Return,
             "num" => Kw::Num,
@@ -177,6 +180,7 @@ pub enum P {
     Underscore,
     At,
     Hash,
+    Amp,
 }
 
 impl P {
@@ -216,6 +220,7 @@ impl P {
             P::Underscore => "_",
             P::At => "@",
             P::Hash => "#",
+            P::Amp => "&",
         }
     }
 }
@@ -735,7 +740,8 @@ impl<'a> Lexer<'a> {
             '>' => (P::Gt, 1),
             '@' => (P::At, 1),
             '#' => (P::Hash, 1),
-            '&' | '|' => {
+            '&' => (P::Amp, 1),
+            '|' => {
                 return Err(self
                     .error(start, format!("unexpected `{c}`"))
                     .note(format!("did you mean `{c}{c}`?"))
@@ -845,7 +851,6 @@ mod tests {
         for (text, expected) in [
             ("\"abc", "unterminated string"),
             ("/* abc", "unterminated block comment"),
-            ("a & b", "did you mean `&&`"),
             ("$", "expected a macro parameter name"),
             ("?", "unexpected character `?`"),
         ] {

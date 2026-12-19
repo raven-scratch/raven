@@ -42,10 +42,11 @@ pub const OVERVIEW: &str = "\n## overview\n\
 #\n\
 # # The ways to make a value\n\
 #\n\
-#   fn      a real Scratch custom block with scalar parameters: an optional\n\
-#           result, optional `warp` (off by default) for run-without-screen-\n\
-#           refresh, and a generated VMS result cell or frame when it returns.\n\
-#           It may loop, branch, return and take any scalar parameter.\n\
+#   fn      a real Scratch custom block with copy parameters and optional\n\
+#           struct parameters in VMS frames: an optional result, optional\n\
+#           `warp` (off by default) for run-without-screen-refresh, and a\n\
+#           generated VMS result cell or frame when it returns. It may loop,\n\
+#           branch and return.\n\
 #   macro   a compile-time substitution with expression, name and block\n\
 #           parameters, and either an expression or statements as its result.\n\
 #   const   a compile-time named literal; `let` is the state keyword.\n\

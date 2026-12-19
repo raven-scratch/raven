@@ -73,31 +73,33 @@ Broadcast messages are stored in the project's broadcast table.
 - `const` is a compile-time value with a literal initializer and occupies no
   runtime cell.
 - A `let` inside a block declares a mutable local binding scoped to that block.
-  It may shadow an outer local binding. Block-local `let` declarations are
-  initialized whenever their block runs.
+  It may shadow an outer local binding, and the shadowed name is usable again
+  when the inner block ends. Block-local `let` declarations are initialized
+  whenever their block runs.
 - A `let` inside an `fn` is one cell per declaration, not a per-call frame.
-  A recursive `fn` that returns a value is rejected, so a result frame cannot
-  re-enter itself. A recursive void `fn` is accepted only when it allocates no
-  VMS cells (`let` or a `for` counter), which would otherwise be shared by every
+  A recursive `fn` that returns a value or takes a struct parameter is rejected,
+  because its result or argument frame could re-enter itself. A recursive void
+  `fn` is accepted only when it takes no struct parameters and allocates no VMS
+  cells (`let` or a `for` counter), which would otherwise be shared by every
   call. Two scripts in the same target that call the same yielding `fn`
-  concurrently still share its cells; use parameters or top-level state when
-  calls need
-  separate storage.
+  concurrently still share its non-frame cells; struct parameters live in the
+  per-call frame.
 
 ## Values, containers and structs
 
-Scalar values copy. `list<T>`, `map<K, V>` and `struct` are owned places: they
-cannot be assigned to another name, passed as procedure or function arguments,
-or compared. A list or map is created by its declaration and mutated through
-its methods. A struct exists in a top-level `let`, a block-local `let`, as a
-field of another struct, or as the result of an `fn` call used to initialize a
-`let`/`return` destination.
+Scalar values and dropdown values copy. `list<T>`, `map<K, V>` and `struct` are
+owned places. A list or map cannot be assigned to another name, passed as a
+function argument or returned; it is created by its declaration and mutated
+through its methods. A struct exists in a top-level `let`, a block-local
+`let`, as a field of another struct, or as the result of an `fn` call used to
+initialize a `let`/`return` destination.
 
 A block-local struct binding is the one owner of its frame. Copying the whole
 binding (`let b: Point = a;`, passing it to a struct destination, or returning
 it) moves the frame and leaves `a` unusable in the rest of that block. Reading a
 single field does not move it. Top-level and shared declarations are persistent
-state and can be copied from repeatedly.
+state and can be copied from repeatedly. `a.clone()` makes an owned copy without
+moving `a`.
 
 ### Lists
 
@@ -149,13 +151,37 @@ cells. Structs can be nested. A struct can contain scalar fields or other
 structs, not lists or maps. A struct has at most 64 cells.
 
 A struct type belongs to the target or module that declares it. A struct cannot
-cross a module boundary and cannot be used as a parameter type. It may be the
-return type of an `fn` (including nested structs); a struct-returning call is a
-place, so it must appear as a `let` initializer, a `return` value, or another
-`fn`'s tail expression.
+cross a module boundary. It may be a parameter type and the return type of an
+`fn` (including nested structs); a struct-returning call is a place, so it must
+appear as a `let` initializer, a `return` value, or another `fn`'s tail
+expression.
 
-- Parameters are declared as `str`, `num` or `bool`. They correspond to Scratch
-  custom-block inputs and are read by the generated argument reporter blocks.
+- Parameters may be `num`, `str`, `bool`, a dropdown type, or a struct. Copy
+  parameters (`num`, `str`, `bool`, dropdown values) are declared without a
+  reference: `fn f(n: num, c: Costume)`. They correspond to Scratch custom-block
+  inputs and are read by the generated argument reporter blocks. A struct
+  parameter is passed by value by default (`p: Point`), moving a block-local
+  argument; `p: &Point` borrows it for reading, and `p: &mut Point` borrows it
+  for reading and writing. Struct parameters travel in per-call VMS frames, so
+  the generated Scratch custom block takes only the copy parameters and the
+  `fn` writes borrowed arguments back after the call.
+- Borrows are checked at every call across all arguments: two `&` borrows of
+  the same variable are allowed, two `&mut` borrows or an overlapping `&` and
+  `&mut` borrow are errors, and a variable cannot be moved while borrowed. The
+  check is deliberately whole-variable: `pair.left` and `pair.right` conflict
+  when one is read-borrowed and the other mutably borrowed.
+- A `&T` parameter cannot change its fields and cannot be passed where `&mut T`
+  is required. `&mut T` parameters can write fields and be forwarded to calls
+  taking `&mut T`; changes are copied back to the caller's place when the call
+  returns. Passing a bridge through `&mut` does not move it.
+- References exist only as parameter modes. There is no `&place` expression and
+  no reference type for a binding, field or return type, so a borrow cannot be
+  stored or returned out of the call.
+- Struct argument and result frames are fixed VMS cells, not a reentrant call
+  stack. A `fn` with a struct parameter or result is rejected if it calls
+  itself; two scripts in the same target can still call the same yielding `fn`
+  at the same time, and then both calls share its frame cells. Use `warp` or
+  arrange for one call to finish before the other starts when that matters.
 - There is no separate `proc`. An `fn` without a return type is a procedure
   with no value and compiles to one Scratch custom block.
 - An `fn` may declare a return type: `num`, `str`, `bool` or a struct. A scalar
@@ -167,8 +193,10 @@ place, so it must appear as a `let` initializer, a `return` value, or another
 - An `fn` may write `warp` after its parameters (and return type, when present)
   and before its body to enable Scratch's run-without-screen-refresh option.
   Without `warp` the generated custom block yields normally.
-- Parameter names and variable names in a target do not share names where that
-  would create ambiguity; the compiler reports duplicate or shadowing names.
+- A block `let` may shadow an outer parameter or local of the same name; the
+  inner name wins until its block ends. A `fn` parameter may be borrowed
+  (`&T`/`&mut T`) or taken by value, and a struct argument passed by value moves
+  its block-local owner.
 
 ## Purity and macro arguments
 

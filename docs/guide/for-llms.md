@@ -89,17 +89,25 @@ These points are useful when generating raven code:
   Scratch blocks remain one-based.
 - Assigning a block-local struct binding as a whole moves it, leaving the
   original name unusable in that block; reading a field does not move it.
-  Top-level and shared declarations remain copyable.
-- `fn` is the only run-time callable: scalar parameters, optional `warp`, an
-  optional return type (`num`, `str`, `bool` or a struct), and a statement body
-  with an optional tail expression. Without a return type it maps to one
-  Scratch custom block with no result. With one, it uses the custom block plus
-  VMS result cells (or a struct result frame).
+  Top-level and shared declarations remain copyable, and `a.clone()` copies a
+  struct without moving it. Block `let` bindings may shadow outer names.
+- `fn` is the only run-time callable: parameters may be scalars, dropdown values
+  or structs (`p: Point` by value, `p: &Point` shared borrow, `p: &mut Point`
+  mutable borrow), with optional `warp`, an optional return type (`num`, `str`,
+  `bool` or a struct), and a statement body with an optional tail expression.
+  Without a return type it maps to one Scratch custom block with no result.
+  With one, it uses the custom block plus VMS result cells (or a struct result
+  frame). Struct parameters use per-call VMS frames; `&`/`&mut` arguments are
+  copied in and `&mut` is copied back. Calls check borrows across all
+  arguments: shared borrows may repeat, but mutable borrows cannot overlap
+  another borrow or a move of the same variable (whole-variable rule).
+  `&T` parameters cannot write or become `&mut T`.
 - `warp` is written after the parameters/return type and before the body; it
   maps to Scratch's run-without-screen-refresh option and is off by default.
 - `return value;` belongs only to non-void `fn`; void functions accept `return;`.
-  A recursive `fn` that returns a value is rejected; a recursive void `fn` is
-  accepted only when it allocates no VMS cells in its body.
+  A recursive `fn` that returns a value or takes a struct parameter is
+  rejected; a recursive void `fn` without struct parameters is accepted only
+  when it allocates no VMS cells in its body.
 
 ## Editing the compiler
 
