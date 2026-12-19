@@ -66,8 +66,8 @@ pub macro for_range_inclusive($i: ident, $from: expr<num>, $to: expr<num>, $body
 /// body is visited. `x` is a `let` in the loop's own block, so it holds the
 /// element and disappears with the loop.
 pub macro for_each($x: ident, $items: ident, $body: block) -> stmts {
-    let cursor__: num = 1;
-    repeat_until cursor__ > $items.len() {
+    let cursor__: num = __INDEX_BASE__;
+    repeat_until __FOR_EACH_STOP__ {
         let $x = $items[cursor__];
         $body;
         cursor__ += 1;

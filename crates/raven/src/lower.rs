@@ -188,7 +188,7 @@ impl Memory {
 
 /// Compile every target.
 pub fn compile(program: &Program) -> Result<Output> {
-    let prelude = Prelude::load()?;
+    let prelude = Prelude::load(program.index_base)?;
     let mutations = mutated_lists(program);
     let written = written_lists(program);
     let mut memory = Memory::default();
@@ -522,19 +522,20 @@ impl Globals {
                 .is_some_and(|t| t.kind == ast::TargetKind::Stage);
             let is_module = unit.file.target().is_none();
             for item in items_of(unit) {
-                if is_module {
-                    if !item.is_public() && !matches!(item, Item::Costume(_) | Item::Sound(_)) {
-                        let (name, pos) = item
-                            .name()
-                            .map(|name| (name.name.clone(), name.span.pos))
-                            .unwrap_or_else(|| ("?".to_string(), Pos::new(1, 1)));
-                        return Err(Error::new(unit.source.error(
-                            pos,
-                            format!("`{name}` is declared in a module without `pub`"),
-                        ))
-                        .note("a module has no target, so every item it declares must be `pub`")
-                        .note("write `pub` for an item other files may import, or move it into a target"));
-                    }
+                if is_module
+                    && !item.is_public()
+                    && !matches!(item, Item::Costume(_) | Item::Sound(_))
+                {
+                    let (name, pos) = item
+                        .name()
+                        .map(|name| (name.name.clone(), name.span.pos))
+                        .unwrap_or_else(|| ("?".to_string(), Pos::new(1, 1)));
+                    return Err(Error::new(unit.source.error(
+                        pos,
+                        format!("`{name}` is declared in a module without `pub`"),
+                    ))
+                    .note("a module has no target, so every item it declares must be `pub`")
+                    .note("write `pub` for an item other files may import, or move it into a target"));
                 }
                 match &item {
                     Item::Var(var) => {
@@ -643,15 +644,15 @@ impl Globals {
                 for module in &plan.modules {
                     for item in items_of(module) {
                         match item {
-                            Item::Costume(costume) => {
-                                if !globals.stage_costumes.contains(&costume.name) {
-                                    globals.stage_costumes.push(costume.name.clone());
-                                }
+                            Item::Costume(costume)
+                                if !globals.stage_costumes.contains(&costume.name) =>
+                            {
+                                globals.stage_costumes.push(costume.name.clone());
                             }
-                            Item::Sound(sound) => {
-                                if !globals.stage_sounds.contains(&sound.name) {
-                                    globals.stage_sounds.push(sound.name.clone());
-                                }
+                            Item::Sound(sound)
+                                if !globals.stage_sounds.contains(&sound.name) =>
+                            {
+                                globals.stage_sounds.push(sound.name.clone());
                             }
                             _ => {}
                         }
@@ -1800,8 +1801,19 @@ struct Prelude {
 }
 
 impl Prelude {
-    fn load() -> Result<Self> {
-        let source = Rc::new(Source::new("std/prelude.rav", PRELUDE));
+    fn load(index_base: usize) -> Result<Self> {
+        // `for_each` walks user-visible indexes, so its cursor and stopping
+        // condition follow the project's index base. The 1-based expansion is
+        // exactly the one raven has always emitted.
+        let (start, stop) = if index_base == 0 {
+            ("0", "cursor__ >= $items.len()")
+        } else {
+            ("1", "cursor__ > $items.len()")
+        };
+        let text = PRELUDE
+            .replace("__INDEX_BASE__", start)
+            .replace("__FOR_EACH_STOP__", stop);
+        let source = Rc::new(Source::new("std/prelude.rav", text));
         let file = crate::parser::parse(&source)?;
         let mut macros = HashMap::new();
         for item in &file.items {
@@ -4333,8 +4345,9 @@ impl<'a> Unit<'a> {
                 let index = self.expr(index, source, params)?;
                 expect(&index, Ty::Num, "a list index", source)?;
                 let container = self.container_of(&name, source, path.span)?;
+                let index = self.scratch_index(index.expr);
                 Ok(Typed {
-                    expr: read_bool(Ty::from(element), container.read(index.expr)),
+                    expr: read_bool(Ty::from(element), container.read(index)),
                     ty: Ty::from(element),
                     span: *span,
                 })
@@ -5332,7 +5345,7 @@ impl<'a> Unit<'a> {
     ) -> Result<()> {
         match menu::domain(menu_id) {
             menu::Domain::Fixed(values) => {
-                if values.iter().any(|value| *value == text) {
+                if values.contains(&text) {
                     Ok(())
                 } else {
                     Err(Error::new(
@@ -5691,10 +5704,11 @@ impl<'a> Unit<'a> {
     ) -> Result<(rasm::Expr, Vec<rasm::Stmt>)> {
         let lowered = self.expr(index, source, params)?;
         expect(&lowered, Ty::Num, "a list index", source)?;
+        let position = self.scratch_index(lowered.expr);
         let (slot, bind) = if matches!(self.purity_of(index), Purity::Pure) {
-            (lowered.expr, None)
+            (position, None)
         } else {
-            let (addr, init) = self.temp_cell(lowered.expr);
+            let (addr, init) = self.temp_cell(position);
             (addr.read(), Some(init))
         };
         let mut out = Vec::new();
@@ -5752,6 +5766,31 @@ impl<'a> Unit<'a> {
             Container::Vms { handle, space } => {
                 self.helper_value(Helper::Index, *handle, *space, vec![value])
             }
+        }
+    }
+
+    /// A user-written list index in Scratch's 1-based addressing.
+    fn scratch_index(&self, index: rasm::Expr) -> rasm::Expr {
+        if self.program.index_base == 1 {
+            return index;
+        }
+        if let rasm::Expr::Number(text, _) = &index {
+            if let Ok(value) = text.parse::<i64>() {
+                if let Some(next) = value.checked_add(1) {
+                    return mk_num(next.to_string());
+                }
+            }
+        }
+        mk_call("operator_add", vec![index, mk_num("1")])
+    }
+
+    /// A list position in the project's user-visible index base; absence, which
+    /// Scratch reports as 0, stays -1 in a 0-based project.
+    fn user_index(&self, found: rasm::Expr) -> rasm::Expr {
+        if self.program.index_base == 1 {
+            found
+        } else {
+            mk_call("operator_subtract", vec![found, mk_num("1")])
         }
     }
 
@@ -6063,14 +6102,14 @@ impl<'a> Unit<'a> {
                 expect(&index, Ty::Num, "the position", source)?;
                 let value = arg(1, self)?;
                 expect(&value, Ty::from(element), "the inserted value", source)?;
-                Ok(vec![
-                    self.container_insert(&container, index.expr, value.expr)
-                ])
+                let index = self.scratch_index(index.expr);
+                Ok(vec![self.container_insert(&container, index, value.expr)])
             }
             (Ty::List(_), "remove") if stmt.args.len() == 1 => {
                 let index = arg(0, self)?;
                 expect(&index, Ty::Num, "the position", source)?;
-                Ok(vec![self.container_remove(&container, index.expr)])
+                let index = self.scratch_index(index.expr);
+                Ok(vec![self.container_remove(&container, index)])
             }
             (Ty::List(_), "clear") if stmt.args.is_empty() => {
                 Ok(vec![self.container_clear(&container)])
@@ -6160,8 +6199,9 @@ impl<'a> Unit<'a> {
             (Ty::List(element), "index_of", 1) => {
                 let value = value_of(self, 0)?;
                 expect(&value, Ty::from(element), "the value", source)?;
+                let found = self.container_index(&container, value.expr);
                 Ok(Typed {
-                    expr: self.container_index(&container, value.expr),
+                    expr: self.user_index(found),
                     ty: Ty::Num,
                     span: expr.span(),
                 })
@@ -6169,8 +6209,9 @@ impl<'a> Unit<'a> {
             (Ty::List(element), "at", 1) => {
                 let index = value_of(self, 0)?;
                 expect(&index, Ty::Num, "the position", source)?;
+                let index = self.scratch_index(index.expr);
                 Ok(Typed {
-                    expr: read_bool(Ty::from(element), container.read(index.expr)),
+                    expr: read_bool(Ty::from(element), container.read(index)),
                     ty: Ty::from(element),
                     span: expr.span(),
                 })

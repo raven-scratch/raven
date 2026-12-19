@@ -82,6 +82,11 @@ These points are useful when generating raven code:
   types `list<T>`, `map<K, V>` or a `struct`, then mutate them through methods
   or field access. `pop`, `push`, `insert`, `remove`, `clear` and `set` are
   statements for containers. Maps start empty with `[]`; add pairs with `set`.
+- List indices are one-based by default (Scratch's convention). A project can
+  set `[project] index_base = 0` in `raven.toml`; then `xs[i]`, `xs.at(i)`,
+  `insert`, `remove`, `index_of` and `for x in xs` use zero-based positions
+  (absence is `-1`). `first()` and `last()` are unaffected, and generated
+  Scratch blocks remain one-based.
 - Assigning a block-local struct binding as a whole moves it, leaving the
   original name unusable in that block; reading a field does not move it.
   Top-level and shared declarations remain copyable.

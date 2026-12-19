@@ -58,6 +58,8 @@ pub struct TargetPlan {
 pub struct Program {
     pub root: PathBuf,
     pub manifest: Manifest,
+    /// Whether list indices in raven source start at 0 or 1.
+    pub index_base: usize,
     pub targets: Vec<TargetPlan>,
     /// Every file that was parsed, including module files.
     pub files: Vec<Rc<Unit>>,
@@ -80,6 +82,7 @@ pub fn load(manifest_path: &Path) -> Result<Program> {
         manifest_path.to_path_buf()
     };
     let manifest = Manifest::load(&manifest_path)?;
+    let index_base = load_index_base(&manifest_path)?;
     let root = manifest_path
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
@@ -100,11 +103,52 @@ pub fn load(manifest_path: &Path) -> Result<Program> {
     let program = Program {
         root,
         manifest,
+        index_base,
         targets,
         files: std::mem::take(&mut loader.files),
     };
     check_target_names(&program)?;
     Ok(program)
+}
+
+/// Read `[project] index_base = 0 | 1` from the manifest.
+///
+/// The manifest schema is shared with raven-asm, which has no list indexing
+/// syntax of its own, so this one compiler setting is read here rather than
+/// added to the assembly layer's manifest model.
+fn load_index_base(manifest_path: &Path) -> Result<usize> {
+    let text = std::fs::read_to_string(manifest_path).map_err(|e| {
+        Error::new(
+            Diag::error(format!("cannot read `{}`", manifest_path.display())).note(e.to_string()),
+        )
+    })?;
+    let value: toml::Value = toml::from_str(&text).map_err(|e| {
+        Error::new(
+            Diag::error(format!("invalid manifest `{}`", manifest_path.display()))
+                .note(e.to_string()),
+        )
+    })?;
+    let Some(raw) = value
+        .get("project")
+        .and_then(|project| project.get("index_base"))
+    else {
+        return Ok(1);
+    };
+    match raw.as_integer() {
+        Some(0) => Ok(0),
+        Some(1) => Ok(1),
+        _ => {
+            let line = text
+                .lines()
+                .position(|line| line.contains("index_base"))
+                .map_or(1, |line| line + 1) as u32;
+            Err(Error::new(
+                raven_scratch::diag::Source::new(manifest_path, text.clone())
+                    .error(Pos::new(line, 1), "`project.index_base` must be 0 or 1")
+                    .note("0 makes the first list item `xs[0]`; 1 keeps Scratch's `xs[1]`"),
+            ))
+        }
+    }
 }
 
 /// Sprite names must be unique, because Scratch identifies a target by name, and

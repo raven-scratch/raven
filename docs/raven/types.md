@@ -101,7 +101,10 @@ state and can be copied from repeatedly.
 
 ### Lists
 
-List indices are one-based and unchecked, following Scratch:
+List indices are unchecked. By default they are one-based, following Scratch;
+`[project] index_base = 0` in `raven.toml` switches every user-written list
+index and `index_of` result to zero-based addressing while the generated
+Scratch blocks still use Scratch's one-based lists:
 
 - an out-of-range read returns the empty string;
 - writing at `length + 1` appends an item;
@@ -111,7 +114,10 @@ Operations include indexing with `xs[i]` or `xs.at(i)`, `xs.first()`,
 `xs.last()`, `xs.text()`, `xs.len()`, and the statement methods `push(v)`,
 `pop()`, `insert(i, v)`, `remove(i)` and `clear()`. `pop()` is a statement; to
 keep the popped value, assign it to a declared scalar in the same way as other
-list methods.
+list methods. `index_of(v)` returns the item's position in the project's index
+base, or `0` in a one-based project and `-1` in a zero-based project when the
+value is absent. The index base applies to `xs[i]`, `at`, `insert`, `remove`,
+`index_of` and `for x in xs`; `.first()` and `.last()` are unaffected.
 
 List literals initialize fixed runs. Lists whose size can change use the heap.
 Growth is performed by shared helper procedures in the generated raven-asm.

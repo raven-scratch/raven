@@ -17,6 +17,7 @@ struct Project {
     sprites: Vec<(String, String)>,
     modules: Vec<(String, String)>,
     extensions: Vec<String>,
+    index_base: Option<u8>,
 }
 
 impl Project {
@@ -34,7 +35,12 @@ impl Project {
             sprites: Vec::new(),
             modules: Vec::new(),
             extensions: Vec::new(),
+            index_base: None,
         }
+    }
+    fn index_base(mut self, base: u8) -> Self {
+        self.index_base = Some(base);
+        self
     }
     fn stage(mut self, source: &str) -> Self {
         self.stage = source.to_string();
@@ -62,6 +68,9 @@ impl Project {
         toml.push_str("[project]\nname = \"test\"\noutput = \"dist\"\n");
         let extensions: Vec<String> = self.extensions.iter().map(|e| format!("\"{e}\"")).collect();
         toml.push_str(&format!("extensions = [{}]\n", extensions.join(", ")));
+        if let Some(base) = self.index_base {
+            toml.push_str(&format!("index_base = {base}\n"));
+        }
         toml.push_str("\n[targets]\nstage = \"src/stage.rav\"\n");
         if self.sprites.is_empty() {
             toml.push_str("sprites = []\n");
@@ -1679,6 +1688,76 @@ fn a_for_walks_a_list() {
              operator_subtract(data_itemoflist(7, \"_vms\"), 1)), \"_vms\")"
         ),
         "the item is the run's base plus the cursor: {asm}"
+    );
+}
+
+#[test]
+fn a_zero_based_project_indexes_lists_from_zero() {
+    let project = Project::new("zero-index").index_base(0).sprite(
+        "A",
+        r#"sprite "A" {
+                let xs: list<num> = [10, 20, 30];
+                on flag_clicked {
+                    let i = 1;
+                    xs[0] = xs[i] + xs.at(2);
+                    looks::say(xs.index_of(20));
+                    xs.insert(0, 5);
+                    xs.remove(1);
+                }
+            }"#,
+    );
+    let asm = project.expand();
+    // `xs[0]` is Scratch's item 1, and a computed `xs[i]` is `i + 1`.
+    assert!(
+        asm.contains("data_replaceitemoflist(data_itemoflist(1, \"_heap\")"),
+        "the write to xs[0] lands on the first item: {asm}"
+    );
+    assert!(
+        asm.contains("operator_add(data_itemoflist(") && asm.contains(", 1)"),
+        "the computed index is offset into Scratch's 1-based addressing: {asm}"
+    );
+    // `index_of` reports 0-based positions; absence becomes -1.
+    assert!(
+        asm.contains("__vh_index(1, 20, 7)")
+            && asm.contains("operator_subtract(data_itemoflist(2, \"_vms\"), 1)"),
+        "index_of subtracts one from Scratch's 1-based position: {asm}"
+    );
+}
+
+#[test]
+fn a_zero_based_for_eaches_from_zero() {
+    let project = Project::new("zero-for-each").index_base(0).sprite(
+        "A",
+        r#"sprite "A" {
+                let xs: list<num> = [1, 2, 3];
+                on flag_clicked { for x in xs { looks::say(x); } }
+            }"#,
+    );
+    let asm = project.expand();
+    // The cursor starts at 0 and stops when it reaches the length (`>=`),
+    // rather than starting at 1 and stopping past it (`>`).
+    assert!(
+        asm.contains("data_replaceitemoflist(7, \"_vms\", 0)"),
+        "the cursor starts at zero: {asm}"
+    );
+    assert!(
+        !asm.contains("operator_gt(data_itemoflist(7, \"_vms\"), data_itemoflist(2, \"_vms\"))"),
+        "the stopping test is no longer the 1-based `cursor > length`: {asm}"
+    );
+}
+
+#[test]
+fn an_invalid_index_base_is_a_manifest_error() {
+    let project = Project::new("index-base-bad").index_base(2).sprite(
+        "A",
+        r#"sprite "A" {
+                on flag_clicked { looks::say("hi"); }
+            }"#,
+    );
+    let rendered = project.expect_error().render();
+    assert!(
+        rendered.contains("`project.index_base` must be 0 or 1"),
+        "{rendered}"
     );
 }
 

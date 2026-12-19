@@ -101,6 +101,12 @@ declarations. See [syntax](/raven/syntax), [types](/raven/types),
 [standard library](/raven/std), [lowering and VMS](/raven/lowering),
 [the CLI](/raven/cli) and [design notes](/raven/design).
 
+The manifest's `[project]` table holds `name`, `output`, `extensions` and an
+optional `index_base` (`1` by default, matching Scratch; `0` makes list indices
+start at zero in raven source). The generated raven-asm and Scratch project
+always use Scratch's one-based list blocks; the conversion happens during
+lowering.
+
 ## Relationship to the other tools
 
 `raven` parses, type-checks and lowers raven source, then calls the raven-asm

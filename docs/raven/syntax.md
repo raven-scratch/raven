@@ -183,8 +183,9 @@ Rust precedence and the usual operators, but the operators are Scratch's:
   operators are Scratch comparisons and do not chain.
 - `&&` and `||` are eager, like Scratch's `and`/`or`. `!` is `not`.
 - Lists: `l[i]`, `l.at(i)`, `l.first()`, `l.last()`, `l.text()`; assignment to
-  an index grows the list. Indices are one-based and unchecked (an out-of-range
-  read is the empty string).
+  an index grows the list. Indices are unchecked (an out-of-range read is the
+  empty string). They are one-based by default, or zero-based when the manifest
+  sets `[project] index_base = 0`; see [types](types.md).
 - Maps: `m.get(k)`, `m.has(k)`, `m.set(k, v)`, `m.remove(k)`.
 - Struct fields: `p.x` (a statically known VMS cell).
 - Conversions: `num(x)` and `str(x)` are free re-tags with no parsing or

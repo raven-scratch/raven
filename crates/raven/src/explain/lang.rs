@@ -243,6 +243,10 @@ pub const SYNTAX: &str = r#"
 # case-insensitive text); `!=`, `<=` and `>=` cost two blocks. `&&` and `||` are
 # eager. `-x` is `0 - x`. Comparisons do not chain. `x[i]` and `x.at(i)` read an
 # item; `first()` / `last()` are value methods; `text()` is the list's contents.
+# List indices are one-based by default. A project manifest may set
+# `[project] index_base = 0`; then list indexing, `at`, `insert`, `remove`,
+# `index_of` and `for x in name` use zero-based positions (absence is -1), while
+# the generated Scratch list blocks remain one-based.
 # For maps, `get`/`has` take a key; `set`/`remove` are statements. Struct fields
 # are `p.x` cells with a constant offset.
 # Standard-library calls are qualified: `motion::move_steps(10)`,
