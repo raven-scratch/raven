@@ -965,7 +965,7 @@ fn var_info(var: &ast::VarDecl, storage: Storage, source: &Source) -> Result<Var
                 Some(Ty::List(element)) => {
                     for expr in exprs {
                         let literal = top_level_literal(expr, source)?;
-                        if literal.ty() != Ty::from(element) {
+                        if literal.ty() != *element {
                             return Err(Error::new(
                                 source
                                     .error(
@@ -1023,7 +1023,7 @@ fn var_info(var: &ast::VarDecl, storage: Storage, source: &Source) -> Result<Var
                                         expr.span().pos,
                                         format!(
                                             "`{name}` is `{}`, but this item is `{}`",
-                                            Ty::List(element).name(),
+                                            Ty::list(Ty::from(element)).name(),
                                             literal.ty().name()
                                         ),
                                     )
@@ -1032,7 +1032,7 @@ fn var_info(var: &ast::VarDecl, storage: Storage, source: &Source) -> Result<Var
                         }
                         items.push(to_literal(&literal));
                     }
-                    ty = Some(Ty::List(element));
+                    ty = Some(Ty::list(Ty::from(element)));
                 }
             }
             is_list = true;
@@ -3510,7 +3510,7 @@ impl<'a> Unit<'a> {
                                 format!(
                                     "expected a `{}`, but `{name}` returns `{}`",
                                     layout.name,
-                                    info.ret.map(Ty::name).unwrap_or("nothing")
+                                    info.ret.map(Ty::name).unwrap_or_else(|| "nothing".to_string())
                                 ),
                             )
                             .span(value.span().len.max(1)),
@@ -4887,8 +4887,8 @@ impl<'a> Unit<'a> {
                 let container = self.container_of(&name, source, path.span)?;
                 let index = self.scratch_index(index.expr);
                 Ok(Typed {
-                    expr: read_bool(Ty::from(element), container.read(index)),
-                    ty: Ty::from(element),
+                    expr: read_bool(element, container.read(index)),
+                    ty: element,
                     span: *span,
                 })
             }
@@ -6338,14 +6338,14 @@ impl<'a> Unit<'a> {
     }
 
     /// The whole container as one string.
-    fn container_text(&mut self, container: &Container, element: Scalar) -> rasm::Expr {
+    fn container_text(&mut self, container: &Container, element: Ty) -> rasm::Expr {
         match container {
             Container::Scratch(name) => mk_call("data_listcontents", vec![mk_str(name.clone())]),
             Container::Vms { handle, space } => {
                 // Scratch joins a list of one-character strings with nothing
                 // and anything else with a space; the element type says which
                 // rule can apply before a value is even read.
-                let letters = if element == Scalar::Str { "1" } else { "0" };
+                let letters = if element == Ty::Str { "1" } else { "0" };
                 self.helper_value(Helper::Text, *handle, *space, vec![mk_num(letters)])
             }
         }
@@ -6498,7 +6498,7 @@ impl<'a> Unit<'a> {
             }
             [ast::Accessor::Index(index)] => {
                 let element = self.list_element(&name, source, target.name.span)?;
-                expect(&value, Ty::from(element), &format!("`{name}`"), source)?;
+                expect(&value, element, &format!("`{name}`"), source)?;
                 let container = self.container_of(&name, source, target.name.span)?;
                 let (slot, mut out) = self.list_item_write(&container, index, source, params)?;
                 out.push(container.write(slot, value.expr));
@@ -6531,7 +6531,7 @@ impl<'a> Unit<'a> {
                 // `+=` only means something for a number.
                 let placeholder = Typed {
                     expr: mk_num("0"),
-                    ty: Ty::from(element),
+                    ty: element,
                     span: target.span,
                 };
                 expect(&placeholder, Ty::Num, &format!("`{name}`"), source)?;
@@ -6670,7 +6670,7 @@ impl<'a> Unit<'a> {
                     (Ty::List(element), [var]) => {
                         let cursor = Addr::cell(self.alloc_body_cell(), self.body_arena());
                         let slot = Addr::cell(self.alloc_body_cell(), self.body_arena());
-                        self.bind(&var.name, slot.clone(), Ty::from(*element));
+                        self.bind(&var.name, slot.clone(), **element);
 
                         let before = self.moved.clone();
                         self.iterating.push(name);
@@ -6680,7 +6680,7 @@ impl<'a> Unit<'a> {
                         self.moved = before;
 
                         let mut body = vec![slot.write(read_bool(
-                            Ty::from(*element),
+                            **element,
                             container.read(cursor.read()),
                         ))];
                         body.append(&mut user_body);
@@ -6705,8 +6705,8 @@ impl<'a> Unit<'a> {
                         let cursor = Addr::cell(self.alloc_body_cell(), self.body_arena());
                         let key_slot = Addr::cell(self.alloc_body_cell(), self.body_arena());
                         let value_slot = Addr::cell(self.alloc_body_cell(), self.body_arena());
-                        self.bind(&key_var.name, key_slot.clone(), Ty::from(*key));
-                        self.bind(&value_var.name, value_slot.clone(), Ty::from(*value));
+                        self.bind(&key_var.name, key_slot.clone(), **key);
+                        self.bind(&value_var.name, value_slot.clone(), **value);
 
                         let before = self.moved.clone();
                         self.iterating.push(name);
@@ -6716,13 +6716,13 @@ impl<'a> Unit<'a> {
                         self.moved = before;
 
                         let key_read = read_bool(
-                            Ty::from(*key),
+                            **key,
                             container.read(cursor.read()),
                         );
                         let value_index =
                             mk_call("operator_add", vec![cursor.read(), mk_num("1")]);
                         let value_read = read_bool(
-                            Ty::from(*value),
+                            **value,
                             container.read(value_index),
                         );
                         let mut body = vec![
@@ -6927,14 +6927,14 @@ impl<'a> Unit<'a> {
         match (ty, method) {
             (Ty::List(element), "push") if stmt.args.len() == 1 => {
                 let value = arg(0, self)?;
-                expect(&value, Ty::from(element), "the pushed value", source)?;
+                expect(&value, *element, "the pushed value", source)?;
                 Ok(vec![self.container_push(&container, value.expr)])
             }
             (Ty::List(element), "insert") if stmt.args.len() == 2 => {
                 let index = arg(0, self)?;
                 expect(&index, Ty::Num, "the position", source)?;
                 let value = arg(1, self)?;
-                expect(&value, Ty::from(element), "the inserted value", source)?;
+                expect(&value, *element, "the inserted value", source)?;
                 let index = self.scratch_index(index.expr);
                 Ok(vec![self.container_insert(&container, index, value.expr)])
             }
@@ -6954,7 +6954,7 @@ impl<'a> Unit<'a> {
                 let index = arg(0, self)?;
                 expect(&index, Ty::Num, "the position", source)?;
                 let value = arg(1, self)?;
-                expect(&value, Ty::from(element), "the new value", source)?;
+                expect(&value, *element, "the new value", source)?;
                 let index = self.scratch_index(index.expr);
                 Ok(vec![container.write(index, value.expr)])
             }
@@ -7024,9 +7024,9 @@ impl<'a> Unit<'a> {
             }
             (Ty::Map(key, value), "set") if stmt.args.len() == 2 => {
                 let k = arg(0, self)?;
-                expect(&k, Ty::from(key), "the key", source)?;
+                expect(&k, *key, "the key", source)?;
                 let v = arg(1, self)?;
-                expect(&v, Ty::from(value), "the value", source)?;
+                expect(&v, *value, "the value", source)?;
                 // Where the key is, once: the test and the write both need it.
                 let found = self.container_index(&container, k.expr.clone());
                 let yes = vec![container.write(
@@ -7046,7 +7046,7 @@ impl<'a> Unit<'a> {
             }
             (Ty::Map(key, _), "remove") if stmt.args.len() == 1 => {
                 let k = arg(0, self)?;
-                expect(&k, Ty::from(key), "the key", source)?;
+                expect(&k, *key, "the key", source)?;
                 let found = self.container_index(&container, k.expr);
                 // The value follows its key, so deleting the key twice removes
                 // the pair.
@@ -7090,7 +7090,7 @@ impl<'a> Unit<'a> {
             }),
             (Ty::List(element), "contains", 1) => {
                 let value = value_of(self, 0)?;
-                expect(&value, Ty::from(element), "the value", source)?;
+                expect(&value, *element, "the value", source)?;
                 let found = self.container_index(&container, value.expr);
                 Ok(Typed {
                     expr: mk_call("operator_gt", vec![found, mk_num("0")]),
@@ -7100,7 +7100,7 @@ impl<'a> Unit<'a> {
             }
             (Ty::List(element), "index_of", 1) => {
                 let value = value_of(self, 0)?;
-                expect(&value, Ty::from(element), "the value", source)?;
+                expect(&value, *element, "the value", source)?;
                 let found = self.container_index(&container, value.expr);
                 Ok(Typed {
                     expr: self.user_index(found),
@@ -7113,26 +7113,26 @@ impl<'a> Unit<'a> {
                 expect(&index, Ty::Num, "the position", source)?;
                 let index = self.scratch_index(index.expr);
                 Ok(Typed {
-                    expr: read_bool(Ty::from(element), container.read(index)),
-                    ty: Ty::from(element),
+                    expr: read_bool(*element, container.read(index)),
+                    ty: *element,
                     span: expr.span(),
                 })
             }
             (Ty::List(element), "first", 0) => Ok(Typed {
-                expr: read_bool(Ty::from(element), container.read(mk_num("1"))),
-                ty: Ty::from(element),
+                expr: read_bool(*element, container.read(mk_num("1"))),
+                ty: *element,
                 span: expr.span(),
             }),
             // The last item is the one at the list's length, which the run
             // keeps, so it is one read at a computed index — not a loop.
             (Ty::List(element), "last", 0) => Ok(Typed {
-                expr: read_bool(Ty::from(element), container.read(container.length())),
-                ty: Ty::from(element),
+                expr: read_bool(*element, container.read(container.length())),
+                ty: *element,
                 span: expr.span(),
             }),
             // The whole list as one string.
             (Ty::List(element), "text", 0) => Ok(Typed {
-                expr: self.container_text(&container, element),
+                expr: self.container_text(&container, *element),
                 ty: Ty::Str,
                 span: expr.span(),
             }),
@@ -7153,7 +7153,7 @@ impl<'a> Unit<'a> {
             }),
             (Ty::Map(key, _), "has", 1) => {
                 let k = value_of(self, 0)?;
-                expect(&k, Ty::from(key), "the key", source)?;
+                expect(&k, *key, "the key", source)?;
                 let found = self.container_index(&container, k.expr);
                 Ok(Typed {
                     expr: mk_call("operator_gt", vec![found, mk_num("0")]),
@@ -7163,7 +7163,7 @@ impl<'a> Unit<'a> {
             }
             (Ty::Map(key, value), "get", 1) => {
                 let k = value_of(self, 0)?;
-                expect(&k, Ty::from(key), "the key", source)?;
+                expect(&k, *key, "the key", source)?;
                 // A missing key has position zero, and `item 1 of` a map is
                 // its first *key*, so the read is guarded by a test. The two
                 // cells are the cost of a table whose keys are not indices.
@@ -7177,16 +7177,16 @@ impl<'a> Unit<'a> {
                         .write(container.read(mk_call("operator_add", vec![found, mk_num("1")])))],
                 ));
                 Ok(Typed {
-                    expr: read_bool(Ty::from(value), slot.read()),
-                    ty: Ty::from(value),
+                    expr: read_bool(*value, slot.read()),
+                    ty: *value,
                     span: expr.span(),
                 })
             }
             (Ty::Map(key, value), "get_or", 2) => {
                 let k = value_of(self, 0)?;
-                expect(&k, Ty::from(key), "the key", source)?;
+                expect(&k, *key, "the key", source)?;
                 let fallback = value_of(self, 1)?;
-                expect(&fallback, Ty::from(value), "the fallback value", source)?;
+                expect(&fallback, *value, "the fallback value", source)?;
                 let found = self.container_index(&container, k.expr);
                 let (slot, slot_init) = self.temp_cell(fallback.expr);
                 self.pre.push(slot_init);
@@ -7194,13 +7194,13 @@ impl<'a> Unit<'a> {
                     "control_if",
                     vec![mk_call("operator_gt", vec![found.clone(), mk_num("0")])],
                     vec![slot.write(read_bool(
-                        Ty::from(value),
+                        *value,
                         container.read(mk_call("operator_add", vec![found, mk_num("1")])),
                     ))],
                 ));
                 Ok(Typed {
-                    expr: read_bool(Ty::from(value), slot.read()),
-                    ty: Ty::from(value),
+                    expr: read_bool(*value, slot.read()),
+                    ty: *value,
                     span: expr.span(),
                 })
             }
@@ -7229,7 +7229,7 @@ impl<'a> Unit<'a> {
         ))
     }
 
-    fn list_element(&self, name: &str, source: &Source, span: Span) -> Result<Scalar> {
+    fn list_element(&self, name: &str, source: &Source, span: Span) -> Result<Ty> {
         if let Some(var) = self.locals.iter().find(|v| v.name == name) {
             if let Some(element) = var.ty.element() {
                 return Ok(element);

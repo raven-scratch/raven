@@ -458,7 +458,7 @@ impl Parser<'_> {
             self.expect(P::Lt)?;
             let element = self.scalar("an element type")?;
             self.expect(P::Gt)?;
-            return Ok(Ty::List(element));
+            return Ok(Ty::list(Ty::from(element)));
         }
         if self.at_kw(Kw::Map) {
             self.bump();
@@ -467,7 +467,7 @@ impl Parser<'_> {
             self.expect(P::Comma)?;
             let value = self.scalar("a value type")?;
             self.expect(P::Gt)?;
-            return Ok(Ty::Map(key, value));
+            return Ok(Ty::map(Ty::from(key), Ty::from(value)));
         }
         if let Tok::Ident(name) = self.peek().clone() {
             self.bump();
