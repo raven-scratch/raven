@@ -26,6 +26,8 @@
 
 use raven_scratch::catalog::{self, MenuDomain, Shape};
 
+use std::sync::{Mutex, OnceLock};
+
 /// What kind of values a menu accepts.
 #[derive(Clone, Copy, Debug)]
 pub enum Domain {
@@ -124,6 +126,76 @@ fn is_category(word: &str) -> bool {
 #[must_use]
 pub fn id_for_type(name: &str) -> Option<&'static str> {
     menu_ids().into_iter().find(|id| type_name(id) == name)
+}
+
+fn type_names() -> &'static Mutex<Vec<&'static str>> {
+    static NAMES: OnceLock<Mutex<Vec<&'static str>>> = OnceLock::new();
+    NAMES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn intern_type_name(name: &str) -> &'static str {
+    let mut names = type_names()
+        .lock()
+        .expect("the menu type table is not poisoned");
+    if let Some(found) = names.iter().copied().find(|n| *n == name) {
+        return found;
+    }
+    let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
+    names.push(leaked);
+    leaked
+}
+
+/// The canonical menu type name a spelling refers to.
+///
+/// The sprite-target menus all name the same thing, so they share the one
+/// type `Sprite`. Their old, menu-derived names (`Goto`, `TouchingObject`,
+/// `DistanceTo`, …) remain accepted as aliases. All other menus keep the name
+/// [`type_name`] gives them.
+#[must_use]
+pub fn canonical_type_name(name: &str) -> Option<&'static str> {
+    if name == "Sprite" {
+        return Some("Sprite");
+    }
+    let id = id_for_type(name)?;
+    if matches!(domain(id), Domain::Sprites(_)) {
+        return Some("Sprite");
+    }
+    Some(intern_type_name(&type_name(id)))
+}
+
+/// The canonical type name of a menu id.
+#[must_use]
+pub fn canonical_menu_type(menu_id: &str) -> &'static str {
+    if matches!(domain(menu_id), Domain::Sprites(_)) {
+        return "Sprite";
+    }
+    intern_type_name(&type_name(menu_id))
+}
+
+/// A representative menu id for a canonical menu type.
+///
+/// Used where a typed value is built or checked without a particular input at
+/// hand: `Sprite` checks against the sprite domain, while every other type is
+/// the one menu of that name.
+#[must_use]
+pub fn representative_menu(canonical: &str) -> Option<&'static str> {
+    if canonical == "Sprite" {
+        return Some("motion_goto");
+    }
+    id_for_type(canonical)
+}
+
+/// The variant name of a special target value (`_mouse_` → `MousePointer`).
+#[must_use]
+pub fn special_variant(value: &str) -> Option<&'static str> {
+    Some(match value {
+        "_mouse_" => "MousePointer",
+        "_edge_" => "EdgeOfStage",
+        "_random_" => "RandomPosition",
+        "_myself_" => "Myself",
+        "_stage_" => "Stage",
+        _ => return None,
+    })
 }
 
 /// Every menu id the catalog refers to, sorted and deduplicated.

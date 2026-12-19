@@ -281,7 +281,8 @@ pub const TYPES: &str = r#"
 # `!`, `if`, `while`, `repeat_until` and boolean parameters require `bool`.
 # `&&` and `||` evaluate both operands; they do not short-circuit.
 # Numeric literals may be written as numbers; color fields accept a `#rrggbb`
-# string or a number. Menu parameters require the exact menu type.
+# string or a number. Menu parameters require the exact menu type; a raw
+# string is not a dropdown value.
 
 # # Statements and scopes
 # A top-level `let` is a target/module declaration: target-wide, or shared across
@@ -502,9 +503,12 @@ pub const MODULES: &str = r#"
 # `sensing::answer`, `control::wait`. A bare spelling is a diagnostic with the
 # qualified name in the note. Extensions are modules too: `pen::pen_down`,
 # `music::play_note(60, 0.5)`. TurboWarp-only blocks have no module call: they
-# are refused. Menu fields use their menu type (`Key::Space`); project names
-# are string literals validated against declared costumes, sounds, backdrops
-# and broadcasts.
+# are refused. Dropdowns use their menu type: fixed menus take variants
+# (`Key::Space`, `Sprite::MousePointer`), project-name menus take
+# `Costume::from("idle")`, `Sound::from("beep")`, `Backdrop::from("sky")` or
+# `Sprite::from("Player")`, and a computed name is allowed only where Scratch
+# accepts a reporter. Broadcast names remain string literals validated against
+# declared broadcasts.
 
 # # Names and fidelity
 # A name that Scratch permits but that is not a raven-asm identifier is encoded

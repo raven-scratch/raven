@@ -2040,14 +2040,14 @@ sprite "Board" {
         let k = bstyle * 2;
         if (rank_of(m) + file_of(m)) % 2 == 1 { k = k + 1; }
         match k {
-            0 => { looks::switch_costume_to("bs0d"); },
-            1 => { looks::switch_costume_to("bs0l"); },
-            2 => { looks::switch_costume_to("bs1d"); },
-            3 => { looks::switch_costume_to("bs1l"); },
-            4 => { looks::switch_costume_to("bs2d"); },
-            5 => { looks::switch_costume_to("bs2l"); },
-            6 => { looks::switch_costume_to("bs3d"); },
-            _ => { looks::switch_costume_to("bs3l"); }
+            0 => { looks::switch_costume_to(Costume::from("bs0d")); },
+            1 => { looks::switch_costume_to(Costume::from("bs0l")); },
+            2 => { looks::switch_costume_to(Costume::from("bs1d")); },
+            3 => { looks::switch_costume_to(Costume::from("bs1l")); },
+            4 => { looks::switch_costume_to(Costume::from("bs2d")); },
+            5 => { looks::switch_costume_to(Costume::from("bs2l")); },
+            6 => { looks::switch_costume_to(Costume::from("bs3d")); },
+            _ => { looks::switch_costume_to(Costume::from("bs3l")); }
         }
     }
 
@@ -2067,24 +2067,24 @@ sprite "Board" {
     /// or a ring on every square that piece may go to.
     fn draw_marks() warp {
         if mode == 1 && hover != 0 && adrag == 0 {
-            looks::switch_costume_to("hl-hover");
+            looks::switch_costume_to(Costume::from("hl-hover"));
             place(hover);
             pen::stamp();
         }
         if lastf != 0 {
-            looks::switch_costume_to("hl-last");
+            looks::switch_costume_to(Costume::from("hl-last"));
             place(lastf);
             pen::stamp();
             place(lastt);
             pen::stamp();
         }
         if checking != 0 {
-            looks::switch_costume_to("hl-check");
+            looks::switch_costume_to(Costume::from("hl-check"));
             place(checking);
             pen::stamp();
         }
         if sel != 0 {
-            looks::switch_costume_to("hl-sel");
+            looks::switch_costume_to(Costume::from("hl-sel"));
             place(sel);
             pen::stamp();
             for i in 0..nok {
@@ -2093,9 +2093,9 @@ sprite "Board" {
                     let capture = board[atc(t)] != 0;
                     if t == ep && file_of(t) != file_of(sel) { capture = true; }
                     if capture {
-                        looks::switch_costume_to("ring");
+                        looks::switch_costume_to(Costume::from("ring"));
                     } else {
-                        looks::switch_costume_to("dot");
+                        looks::switch_costume_to(Costume::from("dot"));
                     }
                     place(t);
                     pen::stamp();
@@ -2172,7 +2172,7 @@ sprite "Board" {
             let base = promo_base();
             let x = LEFT + screen_col(promosq) * SQUARE;
             let top = BOTTOM + (base + 3) * SQUARE + 4;
-            looks::switch_costume_to("promo-box");
+            looks::switch_costume_to(Costume::from("promo-box"));
             motion::go_to_xy(x, top - (SQUARE * 4 + 8) / 2);
             pen::stamp();
             let q = 5;
@@ -2196,22 +2196,22 @@ sprite "Board" {
         place(m);
         pen::stamp();
         if lastf == m || lastt == m {
-            looks::switch_costume_to("hl-last");
+            looks::switch_costume_to(Costume::from("hl-last"));
             place(m);
             pen::stamp();
         }
         if checking == m {
-            looks::switch_costume_to("hl-check");
+            looks::switch_costume_to(Costume::from("hl-check"));
             place(m);
             pen::stamp();
         }
         if sel == m {
-            looks::switch_costume_to("hl-sel");
+            looks::switch_costume_to(Costume::from("hl-sel"));
             place(m);
             pen::stamp();
         }
         if mode == 1 && hover == m && adrag == 0 {
-            looks::switch_costume_to("hl-hover");
+            looks::switch_costume_to(Costume::from("hl-hover"));
             place(m);
             pen::stamp();
         }
@@ -2221,9 +2221,9 @@ sprite "Board" {
                     let capture = board[atc(m)] != 0;
                     if m == ep && file_of(m) != file_of(sel) { capture = true; }
                     if capture {
-                        looks::switch_costume_to("ring");
+                        looks::switch_costume_to(Costume::from("ring"));
                     } else {
-                        looks::switch_costume_to("dot");
+                        looks::switch_costume_to(Costume::from("dot"));
                     }
                     place(m);
                     pen::stamp();
@@ -2253,7 +2253,7 @@ sprite "Board" {
         draw_marks();
         draw_pieces();
         draw_promo();
-        looks::switch_costume_to("blank");
+        looks::switch_costume_to(Costume::from("blank"));
     }
 
     /// The board, and then the page stamped over it: the page is a second
@@ -2450,12 +2450,12 @@ sprite "Board" {
         aim(t, 4.5, 0.9, 0);
         record(f, t, p);
         if in_check(side) {
-            sound::play("check");
+            sound::play(Sound::from("check"));
         } else {
             if captured != 0 {
-                sound::play("capture");
+                sound::play(Sound::from("capture"));
             } else {
-                sound::play("move");
+                sound::play(Sound::from("move"));
             }
         }
         finish();
@@ -2494,7 +2494,7 @@ sprite "Board" {
                 winner = 1 - side;
                 hint = "CHECKMATE";
             }
-            sound::play("end");
+            sound::play(Sound::from("end"));
             return;
         }
         if rule50 >= 100 {
@@ -2502,7 +2502,7 @@ sprite "Board" {
             reason = 3;
             winner = -1;
             hint = "DRAW";
-            sound::play("end");
+            sound::play(Sound::from("end"));
             return;
         }
         if curreps >= 2 {
@@ -2510,7 +2510,7 @@ sprite "Board" {
             reason = 4;
             winner = -1;
             hint = "DRAW";
-            sound::play("end");
+            sound::play(Sound::from("end"));
             return;
         }
         if in_check(side) { checking = king_of(side); }
@@ -2598,7 +2598,7 @@ sprite "Board" {
             mode = 1;
             hint = "YOUR MOVE";
         }
-        sound::play("start");
+        sound::play(Sound::from("start"));
         draw();
     }
 

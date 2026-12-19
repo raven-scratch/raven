@@ -2974,6 +2974,15 @@ impl<'a> Unit<'a> {
                     .note("a struct is a run of one cell per scalar field")
                     .note("a list is a Scratch list; declare it beside the struct"),
             )),
+            Ty::Menu(_) => Err(Error::new(
+                source
+                    .error(
+                        span.pos,
+                        format!("`{}` cannot be a struct field", ty.name()),
+                    )
+                    .span(span.len.max(1))
+                    .note("a dropdown value belongs to a block call, not to a stored frame"),
+            )),
         }
     }
 
@@ -3725,7 +3734,7 @@ impl<'a> Unit<'a> {
                     }
                     None => value.ty,
                 };
-                if !ty.is_scalar() {
+                if !ty.is_value() {
                     return Err(Error::new(
                         source
                             .error(
@@ -3737,7 +3746,7 @@ impl<'a> Unit<'a> {
                                 ),
                             )
                             .span(decl.name.span.len.max(1))
-                            .note("a struct is a place; declare it with `let`, or build it here"),
+                    .note("a container or struct is a place; declare it with `let`, or build it here"),
                     ));
                 }
                 let addr = Addr::cell(self.alloc_body_cell(), self.body_arena());
@@ -4401,12 +4410,24 @@ impl<'a> Unit<'a> {
         params: &[(String, Scalar)],
     ) -> Result<Typed> {
         let span = path.span;
+        if path.segments.len() == 2 {
+            let prefix = &path.segments[0].name;
+            if let Some(canonical) = menu::canonical_type_name(prefix) {
+                let variant = &path.last().name;
+                let value = self.typed_variant(canonical, variant, path.last().span, source)?;
+                return Ok(Typed {
+                    expr: mk_str(value),
+                    ty: Ty::Menu(canonical),
+                    span,
+                });
+            }
+        }
         if !path.is_single() {
             return Err(Error::new(
                 source
                     .error(span.pos, format!("`{}` is not a value", path.display()))
                     .span(span.len)
-                    .note("a menu value such as `Key::Space` is only valid where the block expects that menu"),
+                    .note("only menu values have a `Type::Variant` spelling"),
             ));
         }
         let name = path.last().name.clone();
@@ -4550,6 +4571,12 @@ impl<'a> Unit<'a> {
         source: &Rc<Source>,
         params: &[(String, Scalar)],
     ) -> Result<Typed> {
+        if call.callee.segments.len() == 2 && call.callee.last().name == "from" {
+            let prefix = &call.callee.segments[0].name;
+            if let Some(canonical) = menu::canonical_type_name(prefix) {
+                return self.menu_from(canonical, call, source, params);
+            }
+        }
         if call.callee.is_single() {
             let name = call.callee.last().name.clone();
             // `num(x)` and `str(x)`, the two free conversions. They are spelled
@@ -5061,107 +5088,279 @@ impl<'a> Unit<'a> {
         source: &Rc<Source>,
         params: &[(String, Scalar)],
     ) -> Result<rasm::Expr> {
-        let type_name = menu::type_name(menu_id);
+        let canonical = menu::canonical_menu_type(menu_id);
         let domain = menu::domain(menu_id);
 
-        // A variant names a value raven knows: `Goto::MousePointer`.
-        if let Expr::Name(path) = expr {
-            if path.segments.len() >= 2 {
-                let prefix = &path.segments[path.segments.len() - 2].name;
-                if *prefix != type_name {
-                    return Err(Error::new(
-                        source
-                            .error(
-                                path.span.pos,
-                                format!("this input takes a `{type_name}`, not a `{prefix}`"),
-                            )
-                            .span(path.span.len),
-                    ));
-                }
-                let variant = &path.last().name;
-                let value = self.variant(menu_id, variant, path.last().span, source)?;
-                return Ok(mk_str(value));
-            }
-        }
-
-        // A name the project declares is written as the literal of the name, and
-        // checked against what this target declares. There is no second spelling
-        // of an author's name to get wrong. A literal stays checked; a name the
-        // program computes cannot be, and Scratch's own slot takes a reporter for
-        // it, so the check is Scratch's at run time — see `docs/raven/std.md`.
-        if domain.declares_names() {
-            if let Expr::Str { text, .. } = expr {
-                let name = text.clone();
-                self.declared_name(menu_id, &name, expr, source)?;
-                return Ok(mk_str(name));
-            }
-            if !(wire == Wire::Input && menu::accepts_reporters(menu_id)) {
-                return Err(Error::new(
-                    source
-                        .error(
-                            expr.span().pos,
-                            format!(
-                                "this input takes the name of a {}",
-                                menu::type_name(menu_id)
-                            ),
-                        )
-                        .span(expr.span().len)
-                        .note(format!(
-                            "write it as a string: {}",
-                            self.declared_list(menu_id)
-                        ))
-                        .note(
-                            "a value raven knows is written as a variant, as in `Goto::MousePointer`",
-                        )
-                        .note(
-                            "or compute the name, because this slot takes a reporter",
-                        ),
-                ));
-            }
-        }
-
-        // An open menu takes a literal or, in an input slot, any expression.
-        if !domain.is_enumerable() {
+        if !domain.is_enumerable() && !domain.declares_names() {
+            // An open menu takes text or a number; it has no fixed vocabulary.
             let value = self.expr(expr, source, params)?;
             if matches!(value.ty, Ty::Num | Ty::Str) {
                 return Ok(value.expr);
             }
+            return Err(Error::new(
+                source
+                    .error(
+                        value.span.pos,
+                        format!("this input takes text, found `{}`", value.ty.name()),
+                    )
+                    .span(value.span.len.max(1))
+                    .note("an open menu accepts a string or a number"),
+            ));
         }
 
-        // A menu that accepts reporters is an input slot, so it takes a value
-        // the program computed. A *field* is baked into the block and cannot —
-        // which is the difference between `sensing_keypressed("backspace")` and
-        // the key hat, whose dropdown is a field.
-        //
-        // The value has to reach Scratch as a reporter, so a literal becomes a
-        // one-block `join(text, "")`: that is the same string, and it is the
-        // only way a constant can stand where Scratch expects a block. A
-        // literal that already names a fixed value stays the clean dropdown.
-        if wire == Wire::Input && menu::accepts_reporters(menu_id) {
-            let value = self.expr(expr, source, params)?;
-            if !ty::fits(Shape::Text, value.ty) {
-                return Err(Error::new(
+        let value = self.expr(expr, source, params)?;
+        if value.ty != Ty::Menu(canonical) {
+            let mut error = Error::new(
+                source
+                    .error(
+                        value.span.pos,
+                        format!(
+                            "this input takes a `{canonical}` value, found `{}`",
+                            value.ty.name()
+                        ),
+                    )
+                    .span(value.span.len.max(1)),
+            );
+            if value.ty == Ty::Str && domain.declares_names() {
+                error = error
+                    .note(format!(
+                        "write `{canonical}::from(\"…\")` for a name this project declares"
+                    ))
+                    .note("a literal is checked at compile time; a computed name uses `from(expression)`");
+            } else if value.ty == Ty::Str {
+                error = error
+                    .note(format!("write a variant: {}", self.variant_list(menu_id)))
+                    .note("a raw string is not a dropdown value");
+            } else if let Ty::Menu(other) = value.ty {
+                error = error.note(format!(
+                    "`{other}` is a different menu type; a value of one dropdown cannot fill another"
+                ));
+            } else {
+                error = error.note(format!("the values are {}", self.variant_list(menu_id)));
+            }
+            return Err(error);
+        }
+
+        match &value.expr {
+            rasm::Expr::Str(text, _) => {
+                let text = text.clone();
+                self.check_menu_constant(menu_id, &text, expr, source)?;
+                Ok(mk_str(text))
+            }
+            _ => {
+                if wire == Wire::Input && menu::accepts_reporters(menu_id) {
+                    Ok(self.menu_reporter(menu_id, value.expr))
+                } else {
+                    Err(Error::new(
+                        source
+                            .error(
+                                expr.span().pos,
+                                format!(
+                                    "this dropdown is fixed in the block, so it cannot take a run-time `{canonical}` value"
+                                ),
+                            )
+                            .span(expr.span().len.max(1))
+                            .note(format!(
+                                "write a constant such as {}",
+                                self.variant_list(menu_id)
+                            ))
+                            .note("only dropdown inputs that Scratch accepts reporters for can take a variable or expression"),
+                    ))
+                }
+            }
+        }
+    }
+
+    /// `Costume::from(x)`, `Sprite::from("Player")`, … — a typed menu value.
+    fn menu_from(
+        &mut self,
+        canonical: &'static str,
+        call: &ast::CallExpr,
+        source: &Rc<Source>,
+        params: &[(String, Scalar)],
+    ) -> Result<Typed> {
+        let Some(menu_id) = menu::representative_menu(canonical) else {
+            return Err(Error::new(source.error(
+                call.callee.span.pos,
+                format!("`{canonical}` is not a dropdown type"),
+            )));
+        };
+        let domain = menu::domain(menu_id);
+        if !domain.declares_names()
+            && !(matches!(domain, menu::Domain::Fixed(_)) && menu::accepts_reporters(menu_id))
+        {
+            return Err(Error::new(
+                source
+                    .error(
+                        call.callee.span.pos,
+                        format!(
+                            "`{canonical}` is a fixed dropdown that takes no reporters, so it has no `from` constructor"
+                        ),
+                    )
+                    .span(call.callee.span.len)
+                    .note(format!(
+                        "write one of its variants: {}",
+                        self.variant_list(menu_id)
+                    )),
+            ));
+        }
+        let [arg] = call.args.as_slice() else {
+            return Err(Error::new(
+                source
+                    .error(
+                        call.span.pos,
+                        format!(
+                            "`{canonical}::from(…)` takes one argument, but {} were given",
+                            call.args.len()
+                        ),
+                    )
+                    .note("it converts a declared name into a typed dropdown value"),
+            ));
+        };
+        let value = self.expr(arg, source, params)?;
+        if value.ty != Ty::Str {
+            return Err(Error::new(
+                source
+                    .error(
+                        value.span.pos,
+                        format!(
+                            "`{canonical}::from(…)` takes a `str` name, found `{}`",
+                            value.ty.name()
+                        ),
+                    )
+                    .span(value.span.len.max(1))
+                    .note("dropdown values are names written as text; numbers and other menu types are not names"),
+            ));
+        }
+        if let Expr::Str { text, .. } = arg {
+            if matches!(domain, menu::Domain::Sprites(_)) {
+                self.declared_name(menu_id, text, arg, source)?;
+            } else {
+                self.check_menu_constant(menu_id, text, arg, source)?;
+            }
+        }
+        Ok(Typed {
+            expr: value.expr,
+            ty: Ty::Menu(canonical),
+            span: call.span,
+        })
+    }
+
+    /// A standalone typed variant such as `Key::Space` or `Sprite::MousePointer`.
+    ///
+    /// The value is checked against the menu type's own vocabulary here; which
+    /// values a *particular* input allows (a `Sprite::Stage` is not a target for
+    /// `goto`, for instance) is checked at the call site.
+    fn typed_variant(
+        &self,
+        canonical: &str,
+        variant: &str,
+        span: Span,
+        source: &Source,
+    ) -> Result<String> {
+        if canonical == "Sprite" {
+            if let Some(value) = menu::special_value(variant) {
+                return Ok(value.to_string());
+            }
+            return Err(Error::new(
+                source
+                    .error(span.pos, format!("`{variant}` is not a value of this menu"))
+                    .span(span.len)
+                    .note(format!(
+                        "the Sprite values are {}",
+                        self.variant_list("motion_goto")
+                    ))
+                    .note("for a sprite declared in this project write `Sprite::from(\"name\")`"),
+            ));
+        }
+        let Some(menu_id) = menu::representative_menu(canonical) else {
+            return Err(Error::new(
+                source.error(span.pos, format!("`{canonical}` is not a dropdown type")),
+            ));
+        };
+        match menu::domain(menu_id) {
+            menu::Domain::Fixed(values) => {
+                if let Some(value) = values.iter().find(|value| menu::variant(value) == variant) {
+                    return Ok((*value).to_string());
+                }
+                Err(Error::new(
+                    source
+                        .error(span.pos, format!("`{variant}` is not a value of this menu"))
+                        .span(span.len)
+                        .note(format!("the values are {}", self.variant_list(menu_id))),
+                ))
+            }
+            menu::Domain::Costumes | menu::Domain::Backdrops | menu::Domain::Sounds => {
+                Err(Error::new(
                     source
                         .error(
-                            value.span.pos,
-                            format!("this input takes text, found `{}`", value.ty.name()),
+                            span.pos,
+                            format!("`{canonical}` has no variant `{variant}`"),
                         )
-                        .span(value.span.len.max(1))
-                        .note("write the key as a string, as in `\"backspace\"`"),
-                ));
+                        .span(span.len)
+                        .note(format!(
+                            "write `{canonical}::from(\"name\")` for a declared name"
+                        )),
+                ))
             }
-            return Ok(self.menu_reporter(menu_id, value.expr));
+            menu::Domain::Sprites(_) | menu::Domain::Open => Err(Error::new(
+                source
+                    .error(span.pos, format!("`{variant}` is not a value of this menu"))
+                    .span(span.len)
+                    .note(format!("the values are {}", self.variant_list(menu_id))),
+            )),
         }
+    }
 
-        Err(Error::new(
-            source
-                .error(
-                    expr.span().pos,
-                    format!("this input takes a `{type_name}` value"),
-                )
-                .span(expr.span().len)
-                .note(format!("the values are {}", self.variant_list(menu_id))),
-        ))
+    /// Whether a constant typed dropdown value is in this particular menu's
+    /// vocabulary: a fixed value, an allowed special target, or a declared name.
+    fn check_menu_constant(
+        &self,
+        menu_id: &str,
+        text: &str,
+        expr: &Expr,
+        source: &Rc<Source>,
+    ) -> Result<()> {
+        match menu::domain(menu_id) {
+            menu::Domain::Fixed(values) => {
+                if values.iter().any(|value| *value == text) {
+                    Ok(())
+                } else {
+                    Err(Error::new(
+                        source
+                            .error(
+                                expr.span().pos,
+                                format!("`{text}` is not a value of this menu"),
+                            )
+                            .span(expr.span().len)
+                            .note(format!("the values are {}", self.variant_list(menu_id))),
+                    ))
+                }
+            }
+            menu::Domain::Sprites(extras) => {
+                if extras.contains(&text)
+                    || self.globals.sprite_names.iter().any(|name| name == text)
+                {
+                    return Ok(());
+                }
+                if let Some(variant) = menu::special_variant(text) {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                expr.span().pos,
+                                format!("`Sprite::{variant}` is not accepted by this menu"),
+                            )
+                            .span(expr.span().len)
+                            .note(format!("the values are {}", self.variant_list(menu_id))),
+                    ));
+                }
+                self.declared_name(menu_id, text, expr, source)
+            }
+            menu::Domain::Costumes | menu::Domain::Backdrops | menu::Domain::Sounds => {
+                self.declared_name(menu_id, text, expr, source)
+            }
+            menu::Domain::Open => Ok(()),
+        }
     }
 
     /// The expression a reporter-accepting menu needs.
@@ -5199,17 +5398,29 @@ impl<'a> Unit<'a> {
         if self.declared_names(menu_id).iter().any(|n| n == name) {
             return Ok(());
         }
+        let what = match menu::domain(menu_id) {
+            menu::Domain::Sprites(_) => "sprite",
+            menu::Domain::Costumes => "costume",
+            menu::Domain::Backdrops => "backdrop",
+            menu::Domain::Sounds => "sound",
+            menu::Domain::Fixed(_) | menu::Domain::Open => "value",
+        };
         let mut error = Error::new(
             source
                 .error(
                     expr.span().pos,
-                    format!("there is no {} called `{name}`", menu::type_name(menu_id)),
+                    format!("there is no {what} called `{name}`"),
                 )
                 .span(expr.span().len),
         );
         let names = self.declared_names(menu_id);
         if let Some(near) = closest(name, &names.iter().map(String::as_str).collect::<Vec<_>>()) {
             error = error.note(format!("did you mean `{near}`?"));
+        }
+        if matches!(menu::domain(menu_id), menu::Domain::Sprites(_)) {
+            if let Some(variant) = menu::special_variant(name) {
+                error = error.note(format!("write `Sprite::{variant}` for that special target"));
+            }
         }
         Err(error)
     }
@@ -5225,106 +5436,37 @@ impl<'a> Unit<'a> {
         }
     }
 
-    /// The names declared for a menu, as the literals a program writes.
-    fn declared_list(&self, menu_id: &str) -> String {
-        let names = self.declared_names(menu_id);
-        if names.is_empty() {
-            "this target declares none".to_string()
-        } else {
-            names
-                .iter()
-                .map(|n| format!("\"{n}\""))
-                .collect::<Vec<_>>()
-                .join(", ")
-        }
-    }
-
-    /// The Scratch string a variant names.
-    fn variant(&self, menu_id: &str, variant: &str, span: Span, source: &Source) -> Result<String> {
-        let domain = menu::domain(menu_id);
-        let names: Vec<&str> = match domain {
-            menu::Domain::Fixed(values) => values.to_vec(),
-            menu::Domain::Sprites(extras) => extras.to_vec(),
-            // A name the project declares is a literal, not a variant, so there
-            // is nothing here to find.
-            menu::Domain::Costumes | menu::Domain::Backdrops | menu::Domain::Sounds => {
-                return Err(Error::new(
-                    source
-                        .error(span.pos, format!("`{variant}` is not a value of this menu"))
-                        .span(span.len)
-                        .note(format!("write one of {}", self.declared_list(menu_id))),
-                ));
-            }
-            menu::Domain::Open => Vec::new(),
-        };
-        for value in names {
-            if menu::variant(value) == variant {
-                return Ok(value.to_string());
-            }
-        }
-        // The special targets: `_mouse_`, `_edge_`, `_random_`, `_myself_`,
-        // `_stage_`, under the names the menus give them.
-        if let Some(value) = menu::special_value(variant) {
-            let allowed = match domain {
-                menu::Domain::Sprites(extras) => extras.contains(&value),
-                menu::Domain::Costumes
-                | menu::Domain::Backdrops
-                | menu::Domain::Sounds
-                | menu::Domain::Fixed(_)
-                | menu::Domain::Open => false,
-            };
-            if allowed {
-                return Ok(value.to_string());
-            }
-            // A sprite name is also a valid target in a sprite menu.
-            if matches!(domain, menu::Domain::Sprites(_)) {
-                return Ok(value.to_string());
-            }
-        }
-        Err(Error::new(
-            source
-                .error(span.pos, format!("`{variant}` is not a value of this menu"))
-                .span(span.len)
-                .note(format!("the values are {}", self.variant_list(menu_id))),
-        ))
-    }
-
     fn variant_list(&self, menu_id: &str) -> String {
+        let canonical = menu::canonical_menu_type(menu_id);
         let names: Vec<String> = match menu::domain(menu_id) {
-            menu::Domain::Fixed(values) => values.iter().map(|v| menu::variant(v)).collect(),
-            menu::Domain::Sprites(_) => {
+            menu::Domain::Fixed(values) => values
+                .iter()
+                .map(|value| format!("`{canonical}::{}`", menu::variant(value)))
+                .collect(),
+            menu::Domain::Sprites(extras) => {
                 let mut names: Vec<String> = self
                     .globals
                     .sprite_names
                     .iter()
-                    .map(|s| menu::variant(s))
+                    .map(|sprite| format!("`{canonical}::{}`", menu::variant(sprite)))
                     .collect();
                 names.extend(
-                    [
-                        "MousePointer",
-                        "EdgeOfStage",
-                        "RandomPosition",
-                        "Myself",
-                        "Stage",
-                    ]
-                    .iter()
-                    .map(|s| (*s).to_string()),
+                    extras
+                        .iter()
+                        .filter_map(|value| menu::special_variant(value))
+                        .map(|variant| format!("`{canonical}::{variant}`")),
                 );
                 names
             }
-            // A name the project declares is a literal rather than a variant, so
-            // the variants are only the values Scratch itself defines.
-            menu::Domain::Costumes | menu::Domain::Backdrops | menu::Domain::Sounds => Vec::new(),
+            menu::Domain::Costumes | menu::Domain::Backdrops | menu::Domain::Sounds => {
+                vec![format!("`{canonical}::from(\"name\")`")]
+            }
             menu::Domain::Open => Vec::new(),
         };
         if names.is_empty() {
             "any literal".to_string()
         } else {
-            names
-                .iter()
-                .map(|n| format!("`{}::{n}`", menu::type_name(menu_id)))
-                .collect::<Vec<_>>()
-                .join(", ")
+            names.join(", ")
         }
     }
 
@@ -5741,7 +5883,7 @@ impl<'a> Unit<'a> {
         match target.path.as_slice() {
             [] => {
                 if let Some(binding) = self.lookup_scope(&name) {
-                    if !binding.ty.is_scalar() {
+                    if !binding.ty.is_value() {
                         return Err(no_value_for(source, target.span, &name, binding.ty));
                     }
                     expect(&value, binding.ty, &format!("`{name}`"), source)?;

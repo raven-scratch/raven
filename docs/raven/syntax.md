@@ -180,8 +180,12 @@ Rust precedence and the usual operators, but the operators are Scratch's:
 
 A standard-library call must name its module: `motion::move_steps(10)`. A
 project-defined procedure, macro, `fn` or `const` is called by its bare name after
-`use`. Menu values are variant types such as `Key::Space`, `MathOp::Floor`, or
-`GreaterThan::Timer`.
+`use`. Dropdowns use their menu type: fixed menus are variant types such as
+`Key::Space`, `MathOp::Floor`, `GreaterThan::Timer` or `Sprite::MousePointer`;
+project-name menus use `Costume::from("idle")`, `Sound::from("beep")`,
+`Backdrop::from("sky")` or `Sprite::from("Player")`. A literal is checked
+against the project's declarations, and a computed name is accepted only in a
+menu Scratch lets a reporter fill. A raw string is not a dropdown value.
 
 ## Ownership and places
 

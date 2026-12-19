@@ -2088,14 +2088,14 @@ sprite "Hud" {
     /// The costume is switched here rather than by the caller, so a button can
     /// never wear whatever the last label left behind.
     fn button(x: num, y: num, label: str) warp {
-        looks::switch_costume_to("btn-wide");
+        looks::switch_costume_to(Costume::from("btn-wide"));
         stamp_at(x, y, 52);
         text_fit(label, x, y, 8.2, 92);
     }
 
     /// One of the panel's hairlines.
     fn rule(y: num) warp {
-        looks::switch_costume_to("rule");
+        looks::switch_costume_to(Costume::from("rule"));
         stamp_at(PANEL, y, 100);
     }
 
@@ -2186,10 +2186,10 @@ sprite "Hud" {
     /// turn. `s` is 0 for white and 1 for black, and the top card is whichever
     /// side the board is showing at the top.
     fn seat_card(y: num, s: num) warp {
-        looks::switch_costume_to("seat");
+        looks::switch_costume_to(Costume::from("seat"));
         stamp_at(PANEL, y, 100);
         if turn == s && mode != 0 {
-            looks::switch_costume_to("turn-dot");
+            looks::switch_costume_to(Costume::from("turn-dot"));
             stamp_at(PANEL - 64, y, 100);
         }
         if s == 0 {
@@ -2204,12 +2204,12 @@ sprite "Hud" {
     /// each side, which is what a score is. The track is opaque, so stamping it
     /// again is what erases the fill of the frame before.
     fn evals() warp {
-        looks::switch_costume_to("bar-track");
+        looks::switch_costume_to(Costume::from("bar-track"));
         stamp_at(PANEL, P_EVAL, 100);
         let n = operators::round(eshare * 26);
         if n < 0 { n = 0; }
         if n > 26 { n = 26; }
-        looks::switch_costume_to("bar-cell");
+        looks::switch_costume_to(Costume::from("bar-cell"));
         for i in 0..n { stamp_at(EVAL_X0 + i * EVAL_DX, P_EVAL, 100); }
         ebar = n;
         eval_label();
@@ -2230,12 +2230,12 @@ sprite "Hud" {
         if n > 26 { n = 26; }
         if n != ebar {
             if n > ebar {
-                looks::switch_costume_to("bar-cell");
+                looks::switch_costume_to(Costume::from("bar-cell"));
                 for i in ebar..n { stamp_at(EVAL_X0 + i * EVAL_DX, P_EVAL, 100); }
             } else {
-                looks::switch_costume_to("bar-track");
+                looks::switch_costume_to(Costume::from("bar-track"));
                 stamp_at(PANEL, P_EVAL, 100);
-                looks::switch_costume_to("bar-cell");
+                looks::switch_costume_to(Costume::from("bar-cell"));
                 for i in 0..n { stamp_at(EVAL_X0 + i * EVAL_DX, P_EVAL, 100); }
             }
             ebar = n;
@@ -2243,7 +2243,7 @@ sprite "Hud" {
         let p = operators::round(eshare * 100);
         if p != elastp {
             elastp = p;
-            looks::switch_costume_to("patch");
+            looks::switch_costume_to(Costume::from("patch"));
             stamp_at(PANEL, P_EVAL_T, 100);
             text(f"{p}% WHITE", PANEL, P_EVAL_T,8.2);
         }
@@ -2283,7 +2283,7 @@ sprite "Hud" {
     /// round, and the way back to the menu — which is a button and not, as it
     /// was, a press anywhere on the board at the end of a game.
     fn buttons() warp {
-        looks::switch_costume_to("btn");
+        looks::switch_costume_to(Costume::from("btn"));
         stamp_at(NEW_X, P_BTN, BTN_SIZE);
         stamp_at(FLIP_X, P_BTN, BTN_SIZE);
         stamp_at(MENU_X, P_BTN, BTN_SIZE);
@@ -2322,9 +2322,9 @@ sprite "Hud" {
     /// between them, the evaluation, the last moves, whose move it is, and how
     /// long the game has run.
     fn panel() warp {
-        looks::switch_costume_to("frame");
+        looks::switch_costume_to(Costume::from("frame"));
         stamp_at(BOARD_CX, 0, 100);
-        looks::switch_costume_to("panel");
+        looks::switch_costume_to(Costume::from("panel"));
         stamp_at(PANEL, 0, 100);
 
         material();
@@ -2350,7 +2350,7 @@ sprite "Hud" {
     /// All ten cells are stamped before any name: a name is a run of glyph
     /// costumes, and a cell stamped after one would be stamped as a glyph.
     fn menu_row(cy: num, s: num) warp {
-        looks::switch_costume_to("menu-seat");
+        looks::switch_costume_to(Costume::from("menu-seat"));
         stamp_at(0, cy, 100);
         if s == 0 {
             text("WHITE", M_SEAT_LABEL_X, cy, 7.5);
@@ -2361,9 +2361,9 @@ sprite "Hud" {
         if s == 0 { v = wseat; }
         for i in 0..M_SEAT_N {
             if i == v {
-                looks::switch_costume_to("cell-on");
+                looks::switch_costume_to(Costume::from("cell-on"));
             } else {
-                looks::switch_costume_to("cell");
+                looks::switch_costume_to(Costume::from("cell"));
             }
             stamp_at(M_SEAT_X0 + i * M_SEAT_DX, cy, M_SEAT_CELL);
         }
@@ -2393,14 +2393,14 @@ sprite "Hud" {
     fn pal(i: num, lit: num) warp {
         let k = i * 2 + lit;
         match k {
-            0 => { looks::switch_costume_to("bs0l"); },
-            1 => { looks::switch_costume_to("bs0d"); },
-            2 => { looks::switch_costume_to("bs1l"); },
-            3 => { looks::switch_costume_to("bs1d"); },
-            4 => { looks::switch_costume_to("bs2l"); },
-            5 => { looks::switch_costume_to("bs2d"); },
-            6 => { looks::switch_costume_to("bs3l"); },
-            _ => { looks::switch_costume_to("bs3d"); }
+            0 => { looks::switch_costume_to(Costume::from("bs0l")); },
+            1 => { looks::switch_costume_to(Costume::from("bs0d")); },
+            2 => { looks::switch_costume_to(Costume::from("bs1l")); },
+            3 => { looks::switch_costume_to(Costume::from("bs1d")); },
+            4 => { looks::switch_costume_to(Costume::from("bs2l")); },
+            5 => { looks::switch_costume_to(Costume::from("bs2d")); },
+            6 => { looks::switch_costume_to(Costume::from("bs3l")); },
+            _ => { looks::switch_costume_to(Costume::from("bs3d")); }
         }
     }
 
@@ -2429,9 +2429,9 @@ sprite "Hud" {
                 let x = S_GRID_X + col * S_STEP;
                 let y = S_GRID_Y - row * S_STEP;
                 if i == pset {
-                    looks::switch_costume_to("cell-on");
+                    looks::switch_costume_to(Costume::from("cell-on"));
                 } else {
-                    looks::switch_costume_to("cell");
+                    looks::switch_costume_to(Costume::from("cell"));
                 }
                 stamp_at(x, y, S_CELL);
                 // The knight of this set, on its own cell: `take` switches to
@@ -2451,9 +2451,9 @@ sprite "Hud" {
         for i in 0..4 {
             let x = B_ROW_X + i * B_ROW_DX;
             if i == bstyle {
-                looks::switch_costume_to("cell-on");
+                looks::switch_costume_to(Costume::from("cell-on"));
             } else {
-                looks::switch_costume_to("cell");
+                looks::switch_costume_to(Costume::from("cell"));
             }
             stamp_at(x, B_ROW_Y, B_ROW_CELL);
             swatch(i, x, B_ROW_Y);
@@ -2462,7 +2462,7 @@ sprite "Hud" {
     }
 
     fn over() warp {
-        looks::switch_costume_to("veil");
+        looks::switch_costume_to(Costume::from("veil"));
         stamp_at(0, 0, 100);
         text(result(), BOARD_CX, 40,17.2);
         text(hint, BOARD_CX, 0,11.2);
@@ -2502,10 +2502,10 @@ sprite "Hud" {
     on flag_clicked {
         looks::hide();
         looks::set_size_to(100);
-        looks::switch_costume_to("blank");
+        looks::switch_costume_to(Costume::from("blank"));
         forever {
             if page == 1 && (mode == 1 || mode == 2) && secs != shown {
-                looks::switch_costume_to("patch");
+                looks::switch_costume_to(Costume::from("patch"));
                 stamp_at(PANEL, P_CLOCK, 100);
                 clock_line();
             }

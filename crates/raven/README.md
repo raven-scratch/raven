@@ -41,6 +41,13 @@ accept metadata as Rust-style attributes (`#[center(x, y)]`,
 `#[sample_count(n)]`). Target and used-module assets install in a deterministic
 order, and duplicate asset names are errors.
 
+Dropdowns are typed values too: fixed menus take variants such as `Key::Space`
+or `Sprite::MousePointer`; project-name menus take `Costume::from("idle")`,
+`Sound::from("beep")`, `Backdrop::from("sky")` or `Sprite::from("Player")`.
+Literals are checked against the target's declarations, and a computed name is
+accepted only where Scratch lets a reporter fill the menu. A fixed dropdown
+field refuses a run-time value, and a raw string is never a dropdown value.
+
 Where the pieces live:
 
 | Module | Role |

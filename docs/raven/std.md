@@ -5,11 +5,11 @@ the Scratch category they belong to:
 
 ```rav
 motion::move_steps(10);
-looks::switch_costume_to("idle");
+looks::switch_costume_to(Costume::from("idle"));
 control::wait(0.5);
 sensing::answer();
 operators::mathop(MathOp::Floor, 2.5);
-sound::play("beep");
+sound::play(Sound::from("beep"));
 ```
 
 A bare name such as `move_steps` is not a standard call. The compiler reports the
@@ -21,17 +21,27 @@ keep standard blocks distinct from project declarations.
 - Argument order follows the Scratch block: inputs first, then dropdown fields.
 - Each parameter takes the input shape Scratch expects: number, text (string or
   number), Boolean, colour (`"#rrggbb"` literal or number) or a menu type.
-- Fixed dropdowns are variant types such as `MathOp`, `GreaterThan`,
-  `RotationStyle`, `Key`, `Effect`, `NumberName`, `Goto`, `PointTowards`,
-  `TouchingObject`, `Costume`, `Backdrop`, `Sound`, `StopOption`, `DragMode`,
-  `FrontBack` and `OfObject`.
-- Menus that Scratch accepts as a reporter take a valid literal or any computed
-  expression. A literal that is not a fixed member is emitted as
-  `join(value, "")` so the block receives the string.
-- Costume, sound, backdrop and broadcast names are strings and are checked at
-  compile time when written literally, for example
-  `looks::switch_costume_to("idle")` or `sound::play("beep")`. A typo gets a
-  suggestion based on the declared names.
+- Every dropdown has a menu type: fixed menus are variant types such as
+  `MathOp`, `GreaterThan`, `RotationStyle`, `Key`, `Effect`, `NumberName`,
+  `StopOption`, `DragMode` and `FrontBack`; project-name menus are `Costume`,
+  `Backdrop`, `Sound` and `Sprite`.
+- `Sprite` is the target selector for goto, glide, point-towards, touching,
+  distance and sensing-of blocks. Its special targets are variants such as
+  `Sprite::MousePointer`, `Sprite::EdgeOfStage`, `Sprite::RandomPosition`,
+  `Sprite::Myself` and `Sprite::Stage`. A menu only accepts the special
+  targets Scratch allows for that block.
+- A name from the project is written `Costume::from("idle")`,
+  `Backdrop::from("sky")`, `Sound::from("beep")` or `Sprite::from("Player")`.
+  A literal is checked against the target's declarations and a typo gets a
+  suggestion. A computed name such as `Costume::from(name)` is accepted only
+  where Scratch's menu accepts reporters.
+- Dropdown fields (for example the key on `on key_pressed`) are fixed in the
+  block and require a constant variant or literal; a variable or expression is
+  rejected. A raw string is not a dropdown value.
+- A stored dropdown value has its menu type; for example
+  `let c: Costume = Costume::from("idle"); looks::switch_costume_to(c);`.
+- `Key` covers the keys in Scratch's key menu, including the printable
+  punctuation variants.
 - `Key` covers the keys in Scratch's key menu.
 
 ## Categories and extensions
@@ -59,7 +69,7 @@ Scripts start with `on` and a hat name:
 on flag_clicked { ... }
 on key_pressed(Key::Space) { ... }
 on broadcast_received("reset") { ... }
-on backdrop_switches_to("sky") { ... }
+on backdrop_switches_to(Backdrop::from("sky")) { ... }
 on greater_than(GreaterThan::Timer, 5) { ... }
 ```
 

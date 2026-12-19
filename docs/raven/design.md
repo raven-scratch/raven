@@ -105,9 +105,11 @@ Type checking corresponds to the shapes Scratch 3 blocks accept:
 - Text inputs take `str` or `num`.
 - Boolean inputs take `bool`.
 - Colour inputs take a `"#rrggbb"` literal or a number.
-- Fixed menus take a menu variant such as `Key::Space` or `MathOp::Floor`.
-- Project-declared names (costumes, sounds, backdrops, broadcasts) are strings
-  and are checked when written as literals.
+- Dropdowns take their menu type. Fixed menus use a variant such as
+  `Key::Space`, `MathOp::Floor` or `Sprite::MousePointer`; project-name menus
+  use `Costume::from("idle")`, `Sound::from("beep")`, `Backdrop::from("sky")`
+  or `Sprite::from("Player")`. Literals are checked against declarations;
+  computed names are accepted only in menus Scratch lets reporters fill.
 
 `num(x)` and `str(x)` change the static type without emitting a block. Scratch
 performs its own coercion when a block executes. There is no boolean conversion
@@ -131,6 +133,13 @@ Menu variants use their type name:
 Key::Space
 MathOp::Floor
 GreaterThan::Timer
+```
+
+Names from the project use the menu's `from` constructor:
+
+```rav
+Costume::from("idle")
+Sprite::from("Player")
 ```
 
 Project declarations are referred to by name. `use` imports public items of a

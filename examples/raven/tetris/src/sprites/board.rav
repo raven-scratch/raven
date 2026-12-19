@@ -99,7 +99,7 @@ sprite "Board" {
                 board[row * 10 + c + 1] = piece;
             }
         }
-        sound::play("drop");
+        sound::play(Sound::from("drop"));
         clear_lines();
         spawn();
     }
@@ -135,19 +135,19 @@ sprite "Board" {
         }
         if cleared == 1 {
             score += 100 * level;
-            sound::play("clear");
+            sound::play(Sound::from("clear"));
         } else {
             if cleared == 2 {
                 score += 300 * level;
-                sound::play("clear");
+                sound::play(Sound::from("clear"));
             } else {
                 if cleared == 3 {
                     score += 500 * level;
-                    sound::play("clear");
+                    sound::play(Sound::from("clear"));
                 } else {
                     if cleared >= 4 {
                         score += 800 * level;
-                        sound::play("tetris");
+                        sound::play(Sound::from("tetris"));
                     }
                 }
             }
@@ -170,7 +170,7 @@ sprite "Board" {
         py = 0;
         if !fits(piece, rot, px, py) {
             state = 3;
-            sound::play("over");
+            sound::play(Sound::from("over"));
         }
     }
 
@@ -187,7 +187,7 @@ sprite "Board" {
         if state == 1 {
             if fits(piece, rot, px + dx, py) {
                 px += dx;
-                sound::play("move");
+                sound::play(Sound::from("move"));
                 redraw();
             }
         }
@@ -202,19 +202,19 @@ sprite "Board" {
             }
             if fits(piece, next, px, py) {
                 rot = next;
-                sound::play("rotate");
+                sound::play(Sound::from("rotate"));
                 redraw();
             } else {
                 if fits(piece, next, px - 1, py) {
                     px -= 1;
                     rot = next;
-                    sound::play("rotate");
+                    sound::play(Sound::from("rotate"));
                     redraw();
                 } else {
                     if fits(piece, next, px + 1, py) {
                         px += 1;
                         rot = next;
-                        sound::play("rotate");
+                        sound::play(Sound::from("rotate"));
                         redraw();
                     }
                 }
@@ -249,14 +249,14 @@ sprite "Board" {
     // A value is a costume: `match` picks it, one `if` per arm.
     fn paint_piece(p: num) warp {
         match p {
-            1 => { looks::switch_costume_to("i"); },
-            2 => { looks::switch_costume_to("o"); },
-            3 => { looks::switch_costume_to("t"); },
-            4 => { looks::switch_costume_to("s"); },
-            5 => { looks::switch_costume_to("z"); },
-            6 => { looks::switch_costume_to("j"); },
-            7 => { looks::switch_costume_to("l"); },
-            _ => { looks::switch_costume_to("empty"); }
+            1 => { looks::switch_costume_to(Costume::from("i")); },
+            2 => { looks::switch_costume_to(Costume::from("o")); },
+            3 => { looks::switch_costume_to(Costume::from("t")); },
+            4 => { looks::switch_costume_to(Costume::from("s")); },
+            5 => { looks::switch_costume_to(Costume::from("z")); },
+            6 => { looks::switch_costume_to(Costume::from("j")); },
+            7 => { looks::switch_costume_to(Costume::from("l")); },
+            _ => { looks::switch_costume_to(Costume::from("empty")); }
         }
     }
 
@@ -279,7 +279,7 @@ sprite "Board" {
             paint(piece, rot, px, py);
         }
         paint(nextone, 0, 13, 2);
-        looks::switch_costume_to("tile");
+        looks::switch_costume_to(Costume::from("tile"));
         events::broadcast("hud");
     }
 

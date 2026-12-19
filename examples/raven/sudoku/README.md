@@ -223,7 +223,7 @@ sound "ambient" = "assets/ambient.wav";
 
 on flag_clicked {
     forever {
-        sound::play_until_done("ambient");
+        sound::play_until_done(Sound::from("ambient"));
     }
 }
 ```

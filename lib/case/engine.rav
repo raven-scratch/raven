@@ -108,11 +108,11 @@ costume "cs_z" = "assets/cs_blank.svg";
 pub macro cs_code($char: expr<str>, $code: ident) -> stmts {
     let c: str = $char;
     let was: str = looks::costume_number_name(NumberName::Name);
-    looks::switch_costume_to("cs_none");
+    looks::switch_costume_to(Costume::from("cs_none"));
     let base: num = num(looks::costume_number_name(NumberName::Number));
-    looks::switch_costume_to(operators::join(CS_PREFIX, c));
+    looks::switch_costume_to(Costume::from(operators::join(CS_PREFIX, c)));
     $code = num(looks::costume_number_name(NumberName::Number)) - base;
-    looks::switch_costume_to(was);
+    looks::switch_costume_to(Costume::from(was));
 }
 
 /// Put the case-sensitive key of `$text` in `$key`: the text itself, with the

@@ -171,11 +171,13 @@ pub fn std_section() -> String {
 pub fn menus() -> String {
     let mut out = String::from(
         "\n## menus\n\
-         # A dropdown is an enum type. `<MenuType>::<Variant>` is the only spelling for a\n\
-         # closed menu; a typo is a compile error. `acceptReporters` menus also take an\n\
-         # expression of the same type, so a computed string may fill them.\n\
-         # A field menu — the key dropdown on a key hat, the costume dropdown on a\n\
-         # switch — is the other way round: it takes the variant and nothing else.\n\
+        # A dropdown is a type. Fixed menus take `<MenuType>::<Variant>`; a typo\n\
+        # is a compile error. Project-name menus use `Costume::from`, `Sound::from`,\n\
+        # `Backdrop::from` or `Sprite::from`; a literal is checked against declared\n\
+        # names, and a computed name is allowed only where the menu accepts a\n\
+        # reporter. A field menu — such as the key on a key hat — takes a constant\n\
+        # variant or literal and nothing else. All target-selector menus share the\n\
+        # type `Sprite`; each call site still checks which special targets it allows.\n\
          # The key menu is the one wider than Scratch's editor: the runtime matches a key\n\
          # hat on its own field whatever that field holds, so it carries the thirty-two\n\
          # printable ASCII keys the dropdown has no item for, Key::Exclamation..Key::Tilde,\n\
@@ -185,7 +187,7 @@ pub fn menus() -> String {
          # <menu id> -> <RavenType> :: <variants, or how the values are found>\n",
     );
     for id in menu::menu_ids() {
-        let name = menu::type_name(id);
+        let name = menu::canonical_menu_type(id);
         let description = match menu::domain(id) {
             menu::Domain::Fixed(values) => {
                 let variants: Vec<String> = values.iter().map(|v| menu::variant(v)).collect();

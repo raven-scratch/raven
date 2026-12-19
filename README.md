@@ -252,7 +252,8 @@ is the contract. It is implemented — `raven build` writes a working `.sb3`:
   condition simplification, dead/empty control-flow removal, and inlining of
   small safe local `fn` calls. The optimiser reports the blocks removed.
 * **A typed standard library** — every vanilla Scratch 3 catalog block, explicitly namespaced and typed,
-  with dropdowns as enum types and a totality test that fails the build when the
+  with typed dropdowns (`Key::Space`, `Costume::from("idle")`,
+  `Sprite::MousePointer`, and reporters where Scratch accepts them) and a totality test that fails the build when the
   catalog gains a block the binding does not cover. The blocks that name a Scratch
   variable or list are bound only to be refused — they are the layer raven
   compiles *to* — and each refusal says what to write instead. A bare

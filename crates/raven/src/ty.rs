@@ -106,6 +106,10 @@ pub enum Ty {
     Map(Scalar, Scalar),
     /// A declared `struct`: a fixed frame of named fields in the VMS.
     Struct(StructId),
+    /// A dropdown value, named by its canonical menu type (`Costume`, `Sprite`,
+    /// `Key`, …). It is a string at run time, but only the matching menu slot
+    /// accepts it.
+    Menu(&'static str),
 }
 
 impl Ty {
@@ -124,6 +128,7 @@ impl Ty {
             Ty::Map(Scalar::Num, Scalar::Str) => "map<num, str>",
             Ty::Map(..) => "map<?, ?>",
             Ty::Struct(id) => struct_name(id),
+            Ty::Menu(name) => name,
         }
     }
 
@@ -146,6 +151,13 @@ impl Ty {
     #[must_use]
     pub const fn is_scalar(self) -> bool {
         matches!(self, Ty::Num | Ty::Str | Ty::Bool)
+    }
+
+    /// Whether the type is a single stored value: a scalar or a typed dropdown
+    /// value. Lists, maps and structs are places instead.
+    #[must_use]
+    pub const fn is_value(self) -> bool {
+        self.is_scalar() || matches!(self, Ty::Menu(_))
     }
 
     /// Whether a value of this type can be compared, copied and stored in one

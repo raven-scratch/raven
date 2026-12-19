@@ -14,6 +14,7 @@ their own numeric and string coercions.
 | `list<T>` | An owned list of scalar items. `T` is a scalar type. |
 | `map<K, V>` | An owned map from scalar keys to scalar values. |
 | `struct` | An owned fixed-sized record whose fields are scalars or other structs. |
+| `Costume`, `Backdrop`, `Sound`, `Sprite`, `Key`, … | A typed dropdown value. It is stored as Scratch's string but only fills the matching menu slot. |
 
 The scalar types are `num`, `str` and `bool`. Container element types, map key
 types and map value types are scalars.
@@ -32,9 +33,10 @@ types and map value types are scalars.
   Unary `-x` lowers to `0 - x`.
 - `&&` and `||` map to Scratch's `and` and `or` blocks and evaluate both
   operands. `!` maps to `not`.
-- A string literal in a fixed menu is checked at compile time. If a menu accepts
-  reporters and the literal is not a fixed member, it is emitted as
-  `join(value, "")` so the block receives the string.
+- A dropdown parameter requires its menu type. Fixed menus use variants
+  (`Key::Space`, `MathOp::Floor`). Project-name menus use `from`: a literal is
+  checked at compile time and a computed name is allowed only where Scratch
+  accepts a reporter. A raw string is never a dropdown value.
 
 ## Storage: the VMS
 

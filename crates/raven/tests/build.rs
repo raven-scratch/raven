@@ -555,20 +555,18 @@ fn the_key_boolean_takes_a_string_reporter() {
         "A",
         r#"sprite "A" {
             on flag_clicked {
-                if sensing::key_pressed("F5") { looks::say("erase"); }
-                if sensing::key_pressed("") { looks::say("none"); }
-                if sensing::key_pressed("space") { looks::say("space"); }
+                let custom = "F5";
+                let empty = "";
+                if sensing::key_pressed(Key::from(custom)) { looks::say("erase"); }
+                if sensing::key_pressed(Key::from(empty)) { looks::say("none"); }
+                if sensing::key_pressed(Key::Space) { looks::say("space"); }
             }
         }"#,
     );
     let asm = project.expand();
     assert!(
-        asm.contains("sensing_keypressed(operator_join(\"F5\", \"\"))"),
+        asm.contains("sensing_keypressed(data_itemoflist("),
         "a custom key is a reporter: {asm}"
-    );
-    assert!(
-        asm.contains("sensing_keypressed(operator_join(\"\", \"\"))"),
-        "the empty string is a key too: {asm}"
     );
     assert!(
         asm.contains("sensing_keypressed(\"space\")"),
@@ -599,7 +597,7 @@ fn the_key_boolean_takes_a_computed_string() {
             let prefix: str = "back";
             on flag_clicked {
                 let key = f"{prefix}space";
-                if sensing::key_pressed(key) { looks::say(key); }
+                if sensing::key_pressed(Key::from(key)) { looks::say(key); }
             }
         }"#,
     );
@@ -625,6 +623,146 @@ fn the_key_hat_takes_only_a_variant() {
     assert!(rendered.contains("this input takes a `Key`"), "{rendered}");
     assert!(rendered.contains("Key::Space"), "{rendered}");
     assert!(rendered.contains("Key::Enter"), "{rendered}");
+}
+
+#[test]
+fn a_menu_literal_must_be_typed() {
+    let project = Project::new("raw-costume").sprite(
+        "A",
+        r#"sprite "A" {
+            costume "home" = "assets/blank.svg";
+            on flag_clicked { looks::switch_costume_to("home"); }
+        }"#,
+    );
+    let rendered = project.expect_error().render();
+    assert!(rendered.contains("takes a `Costume` value"), "{rendered}");
+    assert!(rendered.contains("Costume::from"), "{rendered}");
+}
+
+#[test]
+fn a_menu_value_carries_its_projects_names() {
+    let project = Project::new("typed-costume").sprite(
+        "A",
+        r#"sprite "A" {
+            costume "home" = "assets/blank.svg";
+            sound "beep" = "assets/beep.wav";
+            on flag_clicked {
+                looks::switch_costume_to(Costume::from("home"));
+                sound::play(Sound::from("beep"));
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("looks_switchcostumeto(\"home\")"), "{asm}");
+    assert!(asm.contains("sound_play(\"beep\")"), "{asm}");
+}
+
+#[test]
+fn a_menu_value_checks_the_declared_name() {
+    let project = Project::new("typed-missing").sprite(
+        "A",
+        r#"sprite "A" {
+            costume "home" = "assets/blank.svg";
+            on flag_clicked { looks::switch_costume_to(Costume::from("missing")); }
+        }"#,
+    );
+    let rendered = project.expect_error().render();
+    assert!(
+        rendered.contains("no costume called `missing`"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn a_menu_value_cannot_cross_dropdown_types() {
+    let project = Project::new("wrong-menu").sprite(
+        "A",
+        r#"sprite "A" {
+            costume "home" = "assets/blank.svg";
+            sound "beep" = "assets/beep.wav";
+            on flag_clicked { looks::switch_costume_to(Sound::from("beep")); }
+        }"#,
+    );
+    let rendered = project.expect_error().render();
+    assert!(rendered.contains("different menu type"), "{rendered}");
+}
+
+#[test]
+fn a_fixed_menu_field_refuses_a_run_time_value() {
+    let project = Project::new("dynamic-hat").sprite(
+        "A",
+        r#"sprite "A" {
+            on flag_clicked {
+                let key: str = "space";
+                if sensing::key_pressed(Key::from(key)) { looks::say("space"); }
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("sensing_keypressed("), "{asm}");
+
+    let hat = Project::new("dynamic-hat-field").sprite(
+        "A",
+        r#"sprite "A" {
+            let key: str = "space";
+            on key_pressed(Key::from(key)) { looks::say("space"); }
+        }"#,
+    );
+    let rendered = hat.expect_error().render();
+    assert!(rendered.contains("fixed in the block"), "{rendered}");
+    assert!(rendered.contains("Key::Space"), "{rendered}");
+}
+
+#[test]
+fn a_menu_value_can_be_stored_and_used() {
+    let project = Project::new("typed-local").sprite(
+        "A",
+        r#"sprite "A" {
+            costume "home" = "assets/blank.svg";
+            on flag_clicked {
+                let target: Costume = Costume::from("home");
+                looks::switch_costume_to(target);
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("looks_switchcostumeto("), "{asm}");
+    assert!(
+        asm.contains("data_itemoflist("),
+        "a stored menu value is read as a reporter: {asm}"
+    );
+}
+
+#[test]
+fn sprite_menu_specials_and_names_are_typed() {
+    let project = Project::new("sprite-menu")
+        .sprite(
+            "A",
+            r#"sprite "A" {
+                on flag_clicked {
+                    motion::goto(Sprite::MousePointer);
+                    motion::goto(Sprite::from("Player"));
+                }
+            }"#,
+        )
+        .sprite("Player", r#"sprite "Player" { }"#);
+    let asm = project.expand();
+    assert!(asm.contains("motion_goto(\"_mouse_\")"), "{asm}");
+    assert!(asm.contains("motion_goto(\"Player\")"), "{asm}");
+}
+
+#[test]
+fn sprite_menu_checks_the_special_value_at_the_call_site() {
+    let project = Project::new("sprite-special").sprite(
+        "A",
+        r#"sprite "A" {
+            on flag_clicked {
+                if sensing::touching_object(Sprite::RandomPosition) { looks::say("no"); }
+            }
+        }"#,
+    );
+    let rendered = project.expect_error().render();
+    assert!(rendered.contains("not accepted by this menu"), "{rendered}");
 }
 
 #[test]
@@ -2819,7 +2957,7 @@ fn a_keyword_module_name_still_calls() {
             sound "beep" = "assets/beep.wav";
 
             on flag_clicked {
-                sound::play("beep");
+                sound::play(Sound::from("beep"));
             }
         }"#,
     );
@@ -2841,8 +2979,8 @@ fn a_declared_name_is_a_literal_and_a_known_value_is_a_variant() {
             sound "beep" = "assets/beep.wav";
 
             on flag_clicked {
-                looks::switch_costume_to("blank");
-                sound::play("beep");
+                looks::switch_costume_to(Costume::from("blank"));
+                sound::play(Sound::from("beep"));
                 motion::goto(Goto::MousePointer);
                 control::wait_until(sensing::touching_object(TouchingObject::EdgeOfStage));
             }
@@ -2866,12 +3004,12 @@ fn a_declared_name_that_is_not_declared_is_an_error() {
             costume "blank" = "assets/blank.svg";
 
             on flag_clicked {
-                looks::switch_costume_to("blenk");
+                looks::switch_costume_to(Costume::from("blenk"));
             }
         }"#,
     );
     let rendered = project.expect_error().render();
-    assert!(rendered.contains("no Costume called `blenk`"), "{rendered}");
+    assert!(rendered.contains("no costume called `blenk`"), "{rendered}");
     assert!(rendered.contains("did you mean `blank`?"), "{rendered}");
 }
 
@@ -2891,11 +3029,8 @@ fn a_declared_name_written_as_a_variant_says_how_to_write_it() {
         }"#,
     );
     let rendered = project.expect_error().render();
-    assert!(
-        rendered.contains("is not a value of this menu"),
-        "{rendered}"
-    );
-    assert!(rendered.contains("write one of \"beep\""), "{rendered}");
+    assert!(rendered.contains("has no variant `BEEP`"), "{rendered}");
+    assert!(rendered.contains("Sound::from(\"name\")"), "{rendered}");
 }
 /// A name Scratch resolves exactly can also be *computed*: the slot takes a
 /// reporter, and only a literal is checked. This is what makes `lib/case`
@@ -2910,17 +3045,27 @@ fn a_computed_name_fills_a_menu_that_accepts_a_reporter() {
             let who: str = "Player";
 
             on flag_clicked {
-                looks::switch_costume_to(who);
-                motion::goto(who);
-                looks::say(sensing::of("costume name", operators::join("cs_", who)));
+                looks::switch_costume_to(Costume::from(who));
+                motion::goto(Sprite::from(who));
+                looks::say(sensing::of("costume name", Sprite::from(who)));
             }
         }"#,
     );
     let asm = project.expand();
     assert!(!asm.contains("looks_switchcostumeto(\"Player\")"), "{asm}");
     assert!(!asm.contains("motion_goto(\"Player\")"), "{asm}");
-    assert!(asm.contains("operator_join(\"cs_\", "), "{asm}");
-    assert!(asm.contains("sensing_of(\"costume name\", "), "{asm}");
+    assert!(
+        asm.contains("looks_switchcostumeto(data_itemoflist("),
+        "the computed name reaches the reporter menu: {asm}"
+    );
+    assert!(
+        asm.contains("motion_goto(data_itemoflist("),
+        "a typed Sprite value may be a reporter: {asm}"
+    );
+    assert!(
+        asm.contains("sensing_of(\"costume name\", data_itemoflist("),
+        "{asm}"
+    );
 }
 
 /// A costume a *module* declares is worn by every target that uses it, which is
@@ -2943,7 +3088,7 @@ costume "cs_A" = "assets/blank.svg";"#,
                 costume "idle" = "assets/blank.svg";
 
                 on flag_clicked {
-                    looks::switch_costume_to("cs_A");
+                    looks::switch_costume_to(Costume::from("cs_A"));
                 }
             }"#,
         );

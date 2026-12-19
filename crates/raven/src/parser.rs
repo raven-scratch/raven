@@ -471,6 +471,9 @@ impl Parser<'_> {
         }
         if let Tok::Ident(name) = self.peek().clone() {
             self.bump();
+            if let Some(menu) = crate::menu::canonical_type_name(&name) {
+                return Ok(Ty::Menu(menu));
+            }
             return Ok(Ty::Struct(crate::ty::intern_struct(&name)));
         }
         Ok(match self.scalar("a type")? {

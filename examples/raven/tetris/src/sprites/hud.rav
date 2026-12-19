@@ -63,17 +63,17 @@ sprite "Hud" {
     fn stamp_word(w: num, x: num, y: num) warp {
         motion::go_to_xy(x, y);
         match w {
-            1 => { looks::switch_costume_to("tetris"); },
-            2 => { looks::switch_costume_to("score"); },
-            3 => { looks::switch_costume_to("lines"); },
-            4 => { looks::switch_costume_to("level"); },
-            5 => { looks::switch_costume_to("press"); },
-            6 => { looks::switch_costume_to("space"); },
-            7 => { looks::switch_costume_to("game"); },
-            8 => { looks::switch_costume_to("over"); },
-            9 => { looks::switch_costume_to("paused"); },
-            10 => { looks::switch_costume_to("restart"); },
-            _ => { looks::switch_costume_to("r"); }
+            1 => { looks::switch_costume_to(Costume::from("tetris")); },
+            2 => { looks::switch_costume_to(Costume::from("score")); },
+            3 => { looks::switch_costume_to(Costume::from("lines")); },
+            4 => { looks::switch_costume_to(Costume::from("level")); },
+            5 => { looks::switch_costume_to(Costume::from("press")); },
+            6 => { looks::switch_costume_to(Costume::from("space")); },
+            7 => { looks::switch_costume_to(Costume::from("game")); },
+            8 => { looks::switch_costume_to(Costume::from("over")); },
+            9 => { looks::switch_costume_to(Costume::from("paused")); },
+            10 => { looks::switch_costume_to(Costume::from("restart")); },
+            _ => { looks::switch_costume_to(Costume::from("r")); }
         }
         pen::stamp();
     }
@@ -81,16 +81,16 @@ sprite "Hud" {
     fn stamp_digit(d: num, x: num, y: num) warp {
         motion::go_to_xy(x, y);
         match d {
-            0 => { looks::switch_costume_to("d0"); },
-            1 => { looks::switch_costume_to("d1"); },
-            2 => { looks::switch_costume_to("d2"); },
-            3 => { looks::switch_costume_to("d3"); },
-            4 => { looks::switch_costume_to("d4"); },
-            5 => { looks::switch_costume_to("d5"); },
-            6 => { looks::switch_costume_to("d6"); },
-            7 => { looks::switch_costume_to("d7"); },
-            8 => { looks::switch_costume_to("d8"); },
-            _ => { looks::switch_costume_to("d9"); }
+            0 => { looks::switch_costume_to(Costume::from("d0")); },
+            1 => { looks::switch_costume_to(Costume::from("d1")); },
+            2 => { looks::switch_costume_to(Costume::from("d2")); },
+            3 => { looks::switch_costume_to(Costume::from("d3")); },
+            4 => { looks::switch_costume_to(Costume::from("d4")); },
+            5 => { looks::switch_costume_to(Costume::from("d5")); },
+            6 => { looks::switch_costume_to(Costume::from("d6")); },
+            7 => { looks::switch_costume_to(Costume::from("d7")); },
+            8 => { looks::switch_costume_to(Costume::from("d8")); },
+            _ => { looks::switch_costume_to(Costume::from("d9")); }
         }
         pen::stamp();
     }
@@ -169,7 +169,7 @@ sprite "Hud" {
                 }
             }
         }
-        looks::switch_costume_to("tile");
+        looks::switch_costume_to(Costume::from("tile"));
     }
 
     on flag_clicked {

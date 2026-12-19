@@ -629,7 +629,7 @@ sprite "Board" {
         let next = sel + step;
         if next >= 1 && next <= 3 {
             sel = next;
-            sound::play("move");
+            sound::play(Sound::from("move"));
             redraw();
         }
     }
@@ -707,7 +707,7 @@ sprite "Board" {
 
     fn lose() warp {
         state = 3;
-        sound::play("lose");
+        sound::play(Sound::from("lose"));
         redraw();
     }
 
@@ -735,7 +735,7 @@ sprite "Board" {
             let cell = cursor;
             cells[cell] = d;
             queue_waves(cell);
-            sound::play("good");
+            sound::play(Sound::from("good"));
             if queue.len() == 0 {
                 redraw();
             } else {
@@ -744,7 +744,7 @@ sprite "Board" {
         } else {
             mistakes += 1;
             tries -= 1;
-            sound::play("bad");
+            sound::play(Sound::from("bad"));
             if mistakes >= TRIES {
                 lose();
             } else {
@@ -771,29 +771,29 @@ sprite "Board" {
 
     fn given_face(d: num) warp {
         match d {
-            1 => { looks::switch_costume_to("given1"); },
-            2 => { looks::switch_costume_to("given2"); },
-            3 => { looks::switch_costume_to("given3"); },
-            4 => { looks::switch_costume_to("given4"); },
-            5 => { looks::switch_costume_to("given5"); },
-            6 => { looks::switch_costume_to("given6"); },
-            7 => { looks::switch_costume_to("given7"); },
-            8 => { looks::switch_costume_to("given8"); },
-            _ => { looks::switch_costume_to("given9"); }
+            1 => { looks::switch_costume_to(Costume::from("given1")); },
+            2 => { looks::switch_costume_to(Costume::from("given2")); },
+            3 => { looks::switch_costume_to(Costume::from("given3")); },
+            4 => { looks::switch_costume_to(Costume::from("given4")); },
+            5 => { looks::switch_costume_to(Costume::from("given5")); },
+            6 => { looks::switch_costume_to(Costume::from("given6")); },
+            7 => { looks::switch_costume_to(Costume::from("given7")); },
+            8 => { looks::switch_costume_to(Costume::from("given8")); },
+            _ => { looks::switch_costume_to(Costume::from("given9")); }
         }
     }
 
     fn user_face(d: num) warp {
         match d {
-            1 => { looks::switch_costume_to("user1"); },
-            2 => { looks::switch_costume_to("user2"); },
-            3 => { looks::switch_costume_to("user3"); },
-            4 => { looks::switch_costume_to("user4"); },
-            5 => { looks::switch_costume_to("user5"); },
-            6 => { looks::switch_costume_to("user6"); },
-            7 => { looks::switch_costume_to("user7"); },
-            8 => { looks::switch_costume_to("user8"); },
-            _ => { looks::switch_costume_to("user9"); }
+            1 => { looks::switch_costume_to(Costume::from("user1")); },
+            2 => { looks::switch_costume_to(Costume::from("user2")); },
+            3 => { looks::switch_costume_to(Costume::from("user3")); },
+            4 => { looks::switch_costume_to(Costume::from("user4")); },
+            5 => { looks::switch_costume_to(Costume::from("user5")); },
+            6 => { looks::switch_costume_to(Costume::from("user6")); },
+            7 => { looks::switch_costume_to(Costume::from("user7")); },
+            8 => { looks::switch_costume_to(Costume::from("user8")); },
+            _ => { looks::switch_costume_to(Costume::from("user9")); }
         }
     }
 
@@ -848,7 +848,7 @@ sprite "Board" {
             for i in 1..=81 {
                 if cells[i] == focus {
                     motion::go_to_xy(cell_x(col_of(i)), cell_y(row_of(i)));
-                    looks::switch_costume_to("match");
+                    looks::switch_costume_to(Costume::from("match"));
                     pen::stamp();
                 }
             }
@@ -860,7 +860,7 @@ sprite "Board" {
                 if local > 0 && local < SPAN {
                     let rise = operators::mathop(MathOp::Sin, 180 * local / SPAN);
                     motion::go_to_xy(cell_x(col_of(flash_cells[k])), cell_y(row_of(flash_cells[k])));
-                    looks::switch_costume_to("flash");
+                    looks::switch_costume_to(Costume::from("flash"));
                     looks::set_effect_to(Effect::Ghost, 100 - 72 * rise);
                     pen::stamp();
                 }
@@ -869,7 +869,7 @@ sprite "Board" {
         }
 
         motion::go_to_xy(cell_x(col_of(cursor)), cell_y(row_of(cursor)));
-        looks::switch_costume_to("cursor");
+        looks::switch_costume_to(Costume::from("cursor"));
         pen::stamp();
 
         for i in 1..=81 {
@@ -892,7 +892,7 @@ sprite "Board" {
     /// sprites park on the same pixel: nothing of either is ever visible.
     fn broadcast_hud() warp {
         motion::go_to_xy(-235, 175);
-        looks::switch_costume_to("dot");
+        looks::switch_costume_to(Costume::from("dot"));
         events::broadcast("hud");
     }
 
@@ -1006,12 +1006,12 @@ sprite "Board" {
             queue.remove(1);
             if uid == BOARD {
                 setup_board();
-                sound::play("win");
+                sound::play(Sound::from("win"));
                 wave();
                 win();
             } else {
                 setup_unit(uid);
-                sound::play("unit");
+                sound::play(Sound::from("unit"));
                 wave();
             }
         }
