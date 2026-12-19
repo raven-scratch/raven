@@ -16,9 +16,10 @@ pub const RULES: &str = r#"
 # every statement is inside an `on <hat> { … }` script or an `fn` body.
 # Sprite names are unique and `Stage` is reserved. Every target needs at least
 # one `costume`. Every `use` comes before the first item.
-# A module file may contain only `pub` items; the one exception is `costume`,
-# which every target that uses the module wears. A module cannot declare a
-# sound: a module has no target to own it.
+# A module file may contain only `pub` items; the exception is `costume` and
+# `sound`, which every target that uses the module installs. Assets install in
+# a fixed order: the target's own first, then used modules depth-first with
+# dependencies before importers. Duplicate asset names in one target are errors.
 # `pub` is allowed only on top-level `let`, `const`, `struct`, `fn` and
 # `macro`, and requires an initializer. It is rejected inside blocks and
 # function bodies. A top-level `let` needs an initializer; the old `var`
@@ -59,8 +60,8 @@ pub const RULES: &str = r#"
 
 # # Statements
 # There is no `break`, no `continue`, no conditional expression, no `as` cast,
-# no general attributes and no string `+`: use `if`, `num(x)`, `str(x)` and
-# `f"…"`.
+# no general attributes (only costume/sound metadata attributes) and no string
+# `+`: use `if`, `num(x)`, `str(x)` and `f"…"`.
 # `return` is allowed only in an `fn`; a value is required unless the `fn` has
 # no `-> type`.
 # `&&` and `||` are eager: both sides always run. Comparisons do not chain.
@@ -117,14 +118,10 @@ let_decl    = [ "pub" ] "let" IDENT [ ":" type ] "=" initializer ";"
 const_decl  = [ "pub" ] "const" IDENT ":" type "=" literal ";"
 struct_decl = [ "pub" ] "struct" IDENT "{" { IDENT ":" type [ "," ] } "}"
 broadcast   = "broadcast" STRING ";"
-costume     = "costume" STRING "=" STRING [ asset_props ] ";"
-            | "costume" STRING_ARRAY "=" STRING_ARRAY ";"
-sound       = "sound" STRING "=" STRING [ asset_props ] ";"
-            | "sound" STRING_ARRAY "=" STRING_ARRAY ";"
-asset_props = "{" { asset_prop "," } "}"
-asset_prop  = "center" ":" "[" NUMBER "," NUMBER "]"
-            | "bitmapResolution" ":" NUMBER
-            | "format" ":" STRING | "rate" ":" NUMBER | "sampleCount" ":" NUMBER
+costume     = { attr } "costume" STRING "=" STRING ";"
+sound       = { attr } "sound" STRING "=" STRING ";"
+attr        = '#' '[' IDENT [ "(" attr_arg { "," attr_arg } ")" ] "]"
+attr_arg    = NUMBER | "-" NUMBER | STRING
 initializer = literal | "[" [ literal { "," literal } ] "]" | struct_literal
 
 type        = "num" | "str" | "bool" | "list" "<" scalar ">"

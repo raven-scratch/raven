@@ -45,9 +45,11 @@ sprite "Player" {
   structs), and lowers to a Scratch custom block with VMS result cells or a
   result frame. Without a return type it is a procedure. `warp` is an optional
   modifier after the parameters; without it the block yields normally.
-- **Assets.** Costumes and sounds declare paths and optional metadata in braces
-  (`center`, `bitmapResolution`, `format`, `rate`, `sampleCount`), or expand a
-  whole name/path pair of lists with the bulk array form.
+- **Assets.** Costumes and sounds keep the `costume "name" = "path";` /
+  `sound "name" = "path";` form and take metadata as Rust-style attributes:
+  `#[center(x, y)]`, `#[bitmap_resolution(n)]`, `#[format("wav")]`, `#[rate(n)]`,
+  `#[sample_count(n)]`. Assets are installed in a fixed order (the target's own
+  declarations, then used modules depth-first), and duplicate names are errors.
 - **Modules.** Files under `src/` can declare `pub` items and be imported with
   `use`. Modules hold macros, functions, constants, structs and shared
   state.

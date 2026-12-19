@@ -194,9 +194,10 @@ raven fmt --check         # canonical indentation, without writing
   users. Monitor records are written too, so `data_showvariable` works.
 * **Assets** — SVG, PNG, JPG, BMP and GIF costumes; WAV and MP3 sounds, hashed
   and packed for you, with rotation centres worked out from the image. Asset
-  metadata is written in braces — `center`, `bitmapResolution`, `format`, `rate`,
-  `sampleCount` — and `costume ["a", "b"] = ["a.svg", "b.svg"];` expands a bulk
-  declaration in order.
+  metadata is written as attributes before the declaration — `#[center(24, 24)]`,
+  `#[bitmap_resolution(2)]`, `#[format("wav")]`, `#[rate(44100)]`,
+  `#[sample_count(1234)]` — and assets from used modules install in a fixed
+  depth-first order after the target's own.
 * **Reproducible builds** — identifiers are derived deterministically and the ZIP
   timestamp is pinned, so the same source always produces the same bytes.
 * **Reversible output** — because one statement is one block, `raven-re` reads a

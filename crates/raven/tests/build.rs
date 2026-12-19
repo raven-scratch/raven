@@ -2662,22 +2662,21 @@ fn silence_wav() -> Vec<u8> {
     wav
 }
 
-/// Asset metadata is written in braces after the path and reaches the project:
+/// Asset metadata is written as Rust-style attributes before the declaration:
 /// a costume carries its rotation centre and bitmap resolution, and a sound
 /// carries the format, rate and sample count the source spelled out.
 #[test]
 fn asset_metadata_reaches_the_project() {
     let project = Project::new("asset-metadata").stage(
         r#"stage {
-            costume "hero" = "assets/blank.svg" {
-                bitmapResolution: 2,
-                center: [12.5, -4]
-            };
-            sound "beep" = "assets/beep.wav" {
-                format: "wav",
-                rate: 48000,
-                sampleCount: 1234
-            };
+            #[bitmap_resolution(2)]
+            #[center(12.5, -4)]
+            costume "hero" = "assets/blank.svg";
+
+            #[format("wav")]
+            #[rate(48000)]
+            #[sample_count(1234)]
+            sound "beep" = "assets/beep.wav";
         }"#,
     );
     project.write();
@@ -2701,21 +2700,42 @@ fn asset_metadata_reaches_the_project() {
     assert_eq!(sound["sampleCount"], 1234, "{sound}");
 }
 
-/// Bulk declarations expand into one declaration per index, in order, and
-/// accept costume and sound paths alike.
+/// Assets install in a fixed order: the target's own declarations first in
+/// source order, then the modules it uses depth-first with dependencies before
+/// the module that imports them.
 #[test]
-fn bulk_asset_declarations_expand_in_order() {
-    let project = Project::new("bulk-assets").stage(
-        r#"stage {
-            costume ["one", "two"] = ["assets/blank.svg", "assets/blank.svg"];
-            sound ["beep", "boop"] = ["assets/beep.wav", "assets/beep.wav"];
+fn asset_order_is_own_then_modules_then_dependencies() {
+    let project = Project::new("asset-order")
+        .stage(
+            r#"use lib::a;
+use lib::b;
+
+stage {
+            costume "own" = "assets/blank.svg";
+            sound "own_snd" = "assets/beep.wav";
         }"#,
-    );
+        )
+        .module(
+            "lib/c",
+            r#"costume "c" = "assets/blank.svg";
+sound "c_snd" = "assets/beep.wav";"#,
+        )
+        .module(
+            "lib/a",
+            r#"use lib::c;
+costume "a" = "assets/blank.svg";
+sound "a_snd" = "assets/beep.wav";"#,
+        )
+        .module(
+            "lib/b",
+            r#"costume "b" = "assets/blank.svg";
+sound "b_snd" = "assets/beep.wav";"#,
+        );
     project.write();
     std::fs::write(project.dir.join("assets/beep.wav"), silence_wav()).expect("write the wav");
     let mut options = project.options();
     options.debug = true;
-    driver::build(&options).expect("bulk assets build");
+    driver::build(&options).expect("ordered assets build");
     let text =
         std::fs::read_to_string(project.dir.join("dist/project.json")).expect("project.json");
     let built: serde_json::Value = serde_json::from_str(&text).expect("valid json");
@@ -2732,36 +2752,61 @@ fn bulk_asset_declarations_expand_in_order() {
         .iter()
         .filter_map(|sound| sound["name"].as_str())
         .collect();
-    assert_eq!(costumes, ["one", "two"], "{costumes:?}");
-    assert_eq!(sounds, ["beep", "boop"], "{sounds:?}");
+    assert_eq!(costumes, ["own", "c", "a", "b"], "{costumes:?}");
+    assert_eq!(sounds, ["own_snd", "c_snd", "a_snd", "b_snd"], "{sounds:?}");
 }
 
-/// The bulk forms require one path per name and do not take braces; the old
-/// positional `center` spelling is still rejected with the new shape.
+/// The retired bulk and brace forms, duplicate asset names and malformed
+/// metadata each get a diagnostic that names what to write instead.
 #[test]
-fn bulk_asset_errors_name_the_shape() {
-    let uneven = Project::new("bulk-uneven").stage(
+fn asset_errors_name_the_shape() {
+    let bulk = Project::new("bulk-removed").stage(
         r#"stage {
             costume ["one", "two"] = ["assets/blank.svg"];
         }"#,
     );
-    let rendered = uneven.expect_error().render();
+    let rendered = bulk.expect_error().render();
     assert!(
-        rendered.contains("has 2 name(s) but 1 path(s)"),
+        rendered.contains("bulk costume declarations are not supported"),
         "{rendered}"
     );
-    assert!(rendered.contains("same order"), "{rendered}");
+    assert!(rendered.contains("attributes"), "{rendered}");
 
-    let old = Project::new("old-center").stage(
+    let braces = Project::new("brace-removed").stage(
         r#"stage {
-            costume "hero" = "assets/blank.svg" center "0" "0";
+            costume "hero" = "assets/blank.svg" { center: [0, 0] };
         }"#,
     );
-    let rendered = old.expect_error().render();
+    let rendered = braces.expect_error().render();
     assert!(
-        rendered.contains("costume metadata is written in braces"),
+        rendered.contains("costume metadata is written as attributes"),
         "{rendered}"
     );
+
+    let duplicate = Project::new("duplicate-asset").stage(
+        r#"stage {
+            costume "hero" = "assets/blank.svg";
+            costume "hero" = "assets/blank.svg";
+        }"#,
+    );
+    let rendered = duplicate.expect_error().render();
+    assert!(
+        rendered.contains("declared as a costume more than once"),
+        "{rendered}"
+    );
+
+    let bad_attribute = Project::new("bad-asset-attribute").stage(
+        r#"stage {
+            #[sample_count(12)]
+            costume "hero" = "assets/blank.svg";
+        }"#,
+    );
+    let rendered = bad_attribute.expect_error().render();
+    assert!(
+        rendered.contains("`costume` has no attribute `sample_count`"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("bitmap_resolution"), "{rendered}");
 }
 
 /// `sound` is a declaration keyword *and* the name of a module, so

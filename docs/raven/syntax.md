@@ -41,9 +41,10 @@ sprite "Player" {
 exist. Declarations may appear in any order; scripts only start with `on`.
 
 A module file has no `stage`/`sprite` and may declare `pub` `let`, `const`,
-`struct`, `costume`, `fn`, `macro`. Every item in a module except a
-`costume` must be `pub`; a sound belongs to a target, not a module. A
-`costume` in a module is worn by every target that uses the module.
+`struct`, `costume`, `sound`, `fn`, `macro`. Every item in a module except a
+`costume` or `sound` must be `pub`. A costume or sound in a module is installed
+in every target that uses the module, after that target's own assets and in the
+module order described below.
 
 ## Declarations
 
@@ -55,10 +56,12 @@ let flags: map<str, bool> = [];      // maps start empty
 const LIMIT: num = 10;               // literal constant
 struct Point { x: num, y: num }
 broadcast "reset";
-costume "idle" = "assets/idle.svg" { center: [24, 24], bitmapResolution: 2 };
-sound "beep" = "assets/beep.wav" { format: "wav", rate: 44100 };
-costume ["red", "blue"] = ["assets/red.svg", "assets/blue.svg"];
-sound ["jump", "land"] = ["assets/jump.wav", "assets/land.wav"];
+#[center(24, 24)]
+#[bitmap_resolution(2)]
+costume "idle" = "assets/idle.svg";
+#[format("wav")]
+#[rate(44100)]
+sound "beep" = "assets/beep.wav";
 ```
 
 - There is one declaration keyword for variables: `let`. A top-level `let`
@@ -79,17 +82,20 @@ sound ["jump", "land"] = ["assets/jump.wav", "assets/land.wav"];
   an internal broadcast receiver. A top-level `let` is reset to its initializer
   when the green flag is clicked. `const` is compile-time and has no runtime
   cell.
-- A `costume` may set `center` (`[x, y]`), `bitmapResolution` (a positive whole
-  number), and a `sound` may set `format`, `rate` (a positive whole number) and
-  `sampleCount` (a non-negative whole number). Properties are written in braces
-  after the path, in any order; omitted properties keep Scratch's defaults. A
-  costume without `center` uses the image centre. A sound's properties are
-  otherwise read when the asset is packed.
-- Bulk `costume ["name", ...] = ["path", ...];` and
-  `sound ["name", ...] = ["path", ...];` declarations expand to one declaration
-  per pair, in order. The name array must be non-empty and the two arrays must
-  have the same length. Bulk declarations carry no per-item metadata; use the
-  single declaration form when an item needs properties.
+- Assets keep the base form `costume "name" = "path";` and
+  `sound "name" = "path";`. Metadata is written as Rust-style attributes before
+  the declaration, one per line or stacked, in any order:
+  `#[center(x, y)]`, `#[bitmap_resolution(n)]` (positive whole number) for a
+  costume; `#[format("wav")]`, `#[rate(n)]` (positive whole number),
+  `#[sample_count(n)]` (non-negative whole number) for a sound. Omitted
+  attributes keep Scratch's defaults. A center takes two numbers, never strings.
+  Attribute names are snake_case. Unknown, duplicate or malformed attributes
+  are errors. There is no bulk array declaration.
+- Assets install in a deterministic order: the target's own costumes or sounds
+  first, in source order, then those of every module the target uses. Modules
+  are visited depth-first in `use` order, dependencies before the module that
+  imports them and each module only once, in source order. Reusing an asset name
+  in the same target is a compile error, so the order has no hidden duplicates.
 - `struct` fields are scalar types or other structs; a struct is a place, not a
   value, and is limited to 64 cells.
 

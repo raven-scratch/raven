@@ -29,15 +29,14 @@ which separates standard blocks from project declarations.
 
 ## Visibility
 
-Module items are declared `pub`, with one exception: a `costume` in a module is
-attached to every target that uses the module and does not need `pub`.
+Module items are declared `pub`, with one exception: a `costume` or `sound` in a
+module is attached to every target that uses the module and does not need `pub`.
 
-- A non-`pub` procedure, function, macro, constant, `let` declaration or struct
+- A non-`pub` function, macro, constant, `let` declaration or struct
   in a module is a compile error. A `let` declaration requires an initializer.
-- A `sound` cannot be declared in a module; sounds belong to targets.
 - `pub` controls visibility on top-level items and is forbidden inside a block
   or function body. Storage for module `pub let` declarations is a shared VMS
-  cell; storage for procedures is generated per importing target, as described
+  cell; storage for functions is generated per importing target, as described
   below.
 
 ## What `use` generates
@@ -52,8 +51,10 @@ attached to every target that uses the module and does not need `pub`.
 - A `pub let` is one shared declaration in the project arena, regardless of how
   many targets import it. Its literal initializer is written once by the
   generated green-flag bootstrap.
-- Each `costume` is added to every target that uses the module, after the
-  target's own costumes, in module order.
+- Each `costume` and `sound` is added to every target that uses the module, after
+  the target's own assets, in module order. The module order is depth-first in
+  `use` order, dependencies before the module that imports them, each module
+  visited once. Reusing an asset name in one target is an error.
 
 ## Cycles and diagnostics
 

@@ -36,9 +36,10 @@ Scratch custom block plus VMS result cells (or a struct result frame) when it
 returns a value, and is a plain custom block when it does not. `warp` is an
 optional modifier after the parameter list (and return type) and is off by
 default. Standard-library calls are qualified (`motion::move_steps`). Assets
-accept metadata in braces (`center: [x, y]`, `bitmapResolution`, `format`,
-`rate`, `sampleCount`) and bulk declarations
-`costume ["a", "b"] = ["a.svg", "b.svg"];`.
+accept metadata as Rust-style attributes (`#[center(x, y)]`,
+`#[bitmap_resolution(n)]`, `#[format("wav")]`, `#[rate(n)]`,
+`#[sample_count(n)]`). Target and used-module assets install in a deterministic
+order, and duplicate asset names are errors.
 
 Where the pieces live:
 

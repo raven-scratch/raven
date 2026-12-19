@@ -37,6 +37,20 @@ struct Parser<'a> {
     at: usize,
 }
 
+/// One outer attribute written as `#[name(args)]` before an item.
+#[derive(Clone, Debug)]
+struct Attribute {
+    name: Ident,
+    args: Vec<AttributeArg>,
+    span: Span,
+}
+
+#[derive(Clone, Debug)]
+enum AttributeArg {
+    Number(String, Span),
+    Str(String, Span),
+}
+
 impl Parser<'_> {
     // -- token helpers ----------------------------------------------------
 
@@ -245,8 +259,18 @@ impl Parser<'_> {
     }
 
     fn item(&mut self) -> Result<Vec<Item>> {
+        let attributes = self.attributes()?;
         let decorators = self.decorators()?;
         let public = self.eat_kw(Kw::Pub);
+        if !attributes.is_empty() && !self.at_kw(Kw::Costume) && !self.at_kw(Kw::Sound) {
+            return Err(self
+                .err(
+                    attributes[0].span,
+                    "attributes are only understood by `costume` and `sound` declarations",
+                )
+                .note("write the attribute directly before the costume or sound it describes")
+                .note("attribute macros are not part of raven yet"));
+        }
         if self.at_kw(Kw::Stage) || self.at_kw(Kw::Sprite) {
             if public {
                 return Err(self.err(self.span(), "`pub` does not apply to a target"));
@@ -305,14 +329,14 @@ impl Parser<'_> {
                 if public {
                     return Err(self.err(span, "`pub` does not apply to a costume"));
                 }
-                return self.costume_decl();
+                return self.costume_decl(attributes);
             }
             Tok::Kw(Kw::Sound) => {
                 self.reject_decorators(&decorators, "a sound")?;
                 if public {
                     return Err(self.err(span, "`pub` does not apply to a sound"));
                 }
-                return self.sound_decl();
+                return self.sound_decl(attributes);
             }
             Tok::Kw(Kw::Proc) => {
                 return Err(self
@@ -580,20 +604,76 @@ impl Parser<'_> {
         Ok(BroadcastDecl { name, span: start })
     }
 
-    fn string_array(&mut self, what: &str) -> Result<Vec<(String, Span)>> {
-        self.expect(P::LBracket)?;
-        let mut values = Vec::new();
-        if !self.at_punct(P::RBracket) {
-            loop {
-                let (text, span) = self.expect_str(what)?;
-                values.push((text, span));
-                if !self.eat(P::Comma) {
-                    break;
+    fn attributes(&mut self) -> Result<Vec<Attribute>> {
+        let mut attributes = Vec::new();
+        while self.at_punct(P::Hash) {
+            let start = self.bump().span;
+            self.expect(P::LBracket)
+                .map_err(|_| self.err(start, "an attribute is written `#[name(...)]`"))?;
+            let name = self.expect_ident("an attribute name")?;
+            let mut args = Vec::new();
+            if self.eat(P::LParen) {
+                if !self.at_punct(P::RParen) {
+                    loop {
+                        if matches!(self.peek(), Tok::Str(_)) {
+                            let (text, span) = self.expect_str("a string attribute argument")?;
+                            args.push(AttributeArg::Str(text, span));
+                        } else {
+                            let (text, span) = self.asset_number("an attribute argument")?;
+                            args.push(AttributeArg::Number(text, span));
+                        }
+                        if !self.eat(P::Comma) {
+                            break;
+                        }
+                    }
                 }
+                self.expect(P::RParen)?;
+            }
+            let end = self.expect(P::RBracket)?.span;
+            let span = if end.pos.line == start.pos.line {
+                Span::new(
+                    start.pos,
+                    (end.pos.col + end.len).saturating_sub(start.pos.col).max(1),
+                )
+            } else {
+                start
+            };
+            attributes.push(Attribute { name, args, span });
+        }
+        Ok(attributes)
+    }
+
+    fn attribute_args<'a>(
+        &self,
+        attribute: &'a Attribute,
+        count: usize,
+        form: &str,
+    ) -> Result<&'a [AttributeArg]> {
+        if attribute.args.len() != count {
+            return Err(self
+                .err(
+                    attribute.name.span,
+                    format!("`{}` takes {count} argument(s)", attribute.name.name),
+                )
+                .note(format!("write `{form}`")));
+        }
+        Ok(&attribute.args)
+    }
+
+    fn attribute_number<'a>(&self, arg: &'a AttributeArg, what: &str) -> Result<(&'a str, Span)> {
+        match arg {
+            AttributeArg::Number(text, span) => Ok((text, *span)),
+            AttributeArg::Str(_, span) => Err(self.err(*span, format!("{what} must be a number"))),
+        }
+    }
+
+    fn attribute_string<'a>(&self, arg: &'a AttributeArg, what: &str) -> Result<(&'a str, Span)> {
+        match arg {
+            AttributeArg::Str(text, span) => Ok((text, *span)),
+            AttributeArg::Number(_, span) => {
+                Err(self.err(*span, format!("{what} must be a string")))
             }
         }
-        self.expect(P::RBracket)?;
-        Ok(values)
     }
 
     fn asset_number(&mut self, what: &str) -> Result<(String, Span)> {
@@ -631,96 +711,70 @@ impl Parser<'_> {
         Ok(value as u32)
     }
 
-    fn costume_decl(&mut self) -> Result<Vec<Item>> {
+    fn costume_decl(&mut self, attributes: Vec<Attribute>) -> Result<Vec<Item>> {
         let start = self.expect_kw(Kw::Costume)?.span;
         if self.at_punct(P::LBracket) {
-            let names = self.string_array("a costume name")?;
-            self.expect(P::Eq)?;
-            let paths = self.string_array("an asset path")?;
-            if names.is_empty() {
-                return Err(self.err(start, "a bulk costume declaration needs at least one name"));
-            }
-            if names.len() != paths.len() {
-                return Err(self
-                    .err(
-                        start,
-                        format!(
-                            "a bulk costume declaration has {} name(s) but {} path(s)",
-                            names.len(),
-                            paths.len()
-                        ),
-                    )
-                    .note("write one path for every name, in the same order"));
-            }
-            self.expect(P::Semi)?;
-            return Ok(names
-                .into_iter()
-                .zip(paths)
-                .map(|((name, _), (path, path_span))| {
-                    Item::Costume(CostumeDecl {
-                        name,
-                        path,
-                        center: None,
-                        bitmap_resolution: None,
-                        span: start,
-                        path_span,
-                    })
-                })
-                .collect());
+            return Err(self
+                .err(self.span(), "bulk costume declarations are not supported")
+                .note("declare each costume on its own line")
+                .note("metadata is written as attributes before the declaration")
+                .note("for example `#[center(0, 0)]\ncostume \"idle\" = \"assets/idle.svg\";`"));
         }
         let (name, _) = self.expect_str("a costume name")?;
         self.expect(P::Eq)?;
         let (path, path_span) = self.expect_str("an asset path")?;
-        let mut center = None;
-        let mut bitmap_resolution = None;
         if self.at_punct(P::LBrace) {
-            self.bump();
-            while !self.at_punct(P::RBrace) {
-                let key = self.expect_ident("a costume property")?;
-                self.expect(P::Colon)?;
-                match key.name.as_str() {
-                    "center" => {
-                        if center.is_some() {
-                            return Err(self.err(key.span, "the costume already has a `center`"));
-                        }
-                        self.expect(P::LBracket)?;
-                        let (x, _) = self.asset_number("the rotation centre x")?;
-                        self.expect(P::Comma)?;
-                        let (y, _) = self.asset_number("the rotation centre y")?;
-                        self.expect(P::RBracket)?;
-                        center = Some((x, y));
-                    }
-                    "bitmapResolution" => {
-                        if bitmap_resolution.is_some() {
-                            return Err(
-                                self.err(key.span, "the costume already has a `bitmapResolution`")
-                            );
-                        }
-                        let (text, span) = self.asset_number("the bitmap resolution")?;
-                        bitmap_resolution =
-                            Some(self.whole_number("bitmapResolution", &text, span, true)?);
-                    }
-                    other => {
-                        return Err(self
-                            .err(key.span, format!("`costume` has no property `{other}`"))
-                            .note("a costume accepts `center` and `bitmapResolution`"));
-                    }
-                }
-                if !self.eat(P::Comma) {
-                    break;
-                }
-            }
-            self.expect(P::RBrace)?;
-        } else if let Tok::Ident(word) = self.peek().clone() {
-            if word == "center" {
-                let span = self.span();
-                return Err(self
-                    .err(span, "costume metadata is written in braces")
-                    .note("write `{ center: [x, y] }` after the asset path")
-                    .note("for example `costume \"hero\" = \"hero.svg\" { center: [0, 0] };`"));
-            }
+            return Err(self
+                .err(self.span(), "costume metadata is written as attributes")
+                .note("put `#[center(x, y)]` or `#[bitmap_resolution(n)]` before `costume`")
+                .note("for example `#[bitmap_resolution(2)]\ncostume \"idle\" = \"assets/idle.svg\";`"));
         }
         self.expect(P::Semi)?;
+        let mut center = None;
+        let mut bitmap_resolution = None;
+        for attribute in attributes {
+            match attribute.name.name.as_str() {
+                "center" => {
+                    if center.is_some() {
+                        return Err(self.err(
+                            attribute.name.span,
+                            "the costume already has a `center` attribute",
+                        ));
+                    }
+                    let args = self.attribute_args(&attribute, 2, "#[center(x, y)]")?;
+                    let (x, x_span) = self.attribute_number(&args[0], "the rotation centre x")?;
+                    let (y, y_span) = self.attribute_number(&args[1], "the rotation centre y")?;
+                    for (text, span) in [(x, x_span), (y, y_span)] {
+                        let parsed: f64 = text.parse().unwrap_or(f64::NAN);
+                        if !parsed.is_finite() {
+                            return Err(self.err(span, "`center` must use two finite numbers"));
+                        }
+                    }
+                    center = Some((x.to_string(), y.to_string()));
+                }
+                "bitmap_resolution" => {
+                    if bitmap_resolution.is_some() {
+                        return Err(self.err(
+                            attribute.name.span,
+                            "the costume already has a `bitmap_resolution` attribute",
+                        ));
+                    }
+                    let args = self.attribute_args(&attribute, 1, "#[bitmap_resolution(2)]")?;
+                    let (text, span) = self.attribute_number(&args[0], "the bitmap resolution")?;
+                    bitmap_resolution =
+                        Some(self.whole_number("bitmap_resolution", text, span, true)?);
+                }
+                other => {
+                    return Err(self
+                        .err(
+                            attribute.name.span,
+                            format!("`costume` has no attribute `{other}`"),
+                        )
+                        .note("a costume accepts `#[center(x, y)]` and `#[bitmap_resolution(n)]`")
+                        .note("attribute names are snake_case, for example `bitmap_resolution`"));
+                }
+            }
+        }
         Ok(vec![Item::Costume(CostumeDecl {
             name,
             path,
@@ -731,91 +785,74 @@ impl Parser<'_> {
         })])
     }
 
-    fn sound_decl(&mut self) -> Result<Vec<Item>> {
+    fn sound_decl(&mut self, attributes: Vec<Attribute>) -> Result<Vec<Item>> {
         let start = self.expect_kw(Kw::Sound)?.span;
         if self.at_punct(P::LBracket) {
-            let names = self.string_array("a sound name")?;
-            self.expect(P::Eq)?;
-            let paths = self.string_array("an asset path")?;
-            if names.is_empty() {
-                return Err(self.err(start, "a bulk sound declaration needs at least one name"));
-            }
-            if names.len() != paths.len() {
-                return Err(self
-                    .err(
-                        start,
-                        format!(
-                            "a bulk sound declaration has {} name(s) but {} path(s)",
-                            names.len(),
-                            paths.len()
-                        ),
-                    )
-                    .note("write one path for every name, in the same order"));
-            }
-            self.expect(P::Semi)?;
-            return Ok(names
-                .into_iter()
-                .zip(paths)
-                .map(|((name, _), (path, path_span))| {
-                    Item::Sound(SoundDecl {
-                        name,
-                        path,
-                        format: None,
-                        rate: None,
-                        sample_count: None,
-                        span: start,
-                        path_span,
-                    })
-                })
-                .collect());
+            return Err(self
+                .err(self.span(), "bulk sound declarations are not supported")
+                .note("declare each sound on its own line")
+                .note("metadata is written as attributes before the declaration")
+                .note("for example `#[format(\"wav\")]\nsound \"beep\" = \"assets/beep.wav\";`"));
         }
         let (name, _) = self.expect_str("a sound name")?;
         self.expect(P::Eq)?;
         let (path, path_span) = self.expect_str("an asset path")?;
+        if self.at_punct(P::LBrace) {
+            return Err(self
+                .err(self.span(), "sound metadata is written as attributes")
+                .note("put `#[format(\"s\")]`, `#[rate(n)]` or `#[sample_count(n)]` before `sound`")
+                .note("for example `#[rate(22050)]\nsound \"beep\" = \"assets/beep.wav\";`"));
+        }
+        self.expect(P::Semi)?;
         let mut format = None;
         let mut rate = None;
         let mut sample_count = None;
-        if self.at_punct(P::LBrace) {
-            self.bump();
-            while !self.at_punct(P::RBrace) {
-                let key = self.expect_ident("a sound property")?;
-                self.expect(P::Colon)?;
-                match key.name.as_str() {
-                    "format" => {
-                        if format.is_some() {
-                            return Err(self.err(key.span, "the sound already has a `format`"));
-                        }
-                        let (value, _) = self.expect_str("the sound format")?;
-                        format = Some(value);
+        for attribute in attributes {
+            match attribute.name.name.as_str() {
+                "format" => {
+                    if format.is_some() {
+                        return Err(self.err(
+                            attribute.name.span,
+                            "the sound already has a `format` attribute",
+                        ));
                     }
-                    "rate" => {
-                        if rate.is_some() {
-                            return Err(self.err(key.span, "the sound already has a `rate`"));
-                        }
-                        let (text, span) = self.asset_number("the sample rate")?;
-                        rate = Some(self.whole_number("rate", &text, span, true)?);
-                    }
-                    "sampleCount" => {
-                        if sample_count.is_some() {
-                            return Err(self.err(key.span, "the sound already has a `sampleCount`"));
-                        }
-                        let (text, span) = self.asset_number("the sample count")?;
-                        sample_count =
-                            Some(self.whole_number("sampleCount", &text, span, false)?);
-                    }
-                    other => {
-                        return Err(self
-                            .err(key.span, format!("`sound` has no property `{other}`"))
-                            .note("a sound accepts `format`, `rate` and `sampleCount`"));
-                    }
+                    let args = self.attribute_args(&attribute, 1, "#[format(\"wav\")]")?;
+                    let (value, _) = self.attribute_string(&args[0], "the sound format")?;
+                    format = Some(value.to_string());
                 }
-                if !self.eat(P::Comma) {
-                    break;
+                "rate" => {
+                    if rate.is_some() {
+                        return Err(self.err(
+                            attribute.name.span,
+                            "the sound already has a `rate` attribute",
+                        ));
+                    }
+                    let args = self.attribute_args(&attribute, 1, "#[rate(22050)]")?;
+                    let (text, span) = self.attribute_number(&args[0], "the sample rate")?;
+                    rate = Some(self.whole_number("rate", text, span, true)?);
+                }
+                "sample_count" => {
+                    if sample_count.is_some() {
+                        return Err(self.err(
+                            attribute.name.span,
+                            "the sound already has a `sample_count` attribute",
+                        ));
+                    }
+                    let args = self.attribute_args(&attribute, 1, "#[sample_count(16000)]")?;
+                    let (text, span) = self.attribute_number(&args[0], "the sample count")?;
+                    sample_count = Some(self.whole_number("sample_count", text, span, false)?);
+                }
+                other => {
+                    return Err(self
+                        .err(
+                            attribute.name.span,
+                            format!("`sound` has no attribute `{other}`"),
+                        )
+                        .note("a sound accepts `#[format(\"wav\")]`, `#[rate(n)]` and `#[sample_count(n)]`")
+                        .note("attribute names are snake_case, for example `sample_count`"));
                 }
             }
-            self.expect(P::RBrace)?;
         }
-        self.expect(P::Semi)?;
         Ok(vec![Item::Sound(SoundDecl {
             name,
             path,

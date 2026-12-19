@@ -523,17 +523,7 @@ impl Globals {
             let is_module = unit.file.target().is_none();
             for item in items_of(unit) {
                 if is_module {
-                    if let Item::Sound(sound) = item {
-                        return Err(Error::new(unit.source.error(
-                            sound.span.pos,
-                            format!("`{}` is a sound declared in a module", sound.name),
-                        ))
-                        .note("a module has no target, so it cannot own a sound")
-                        .note(
-                            "declare the sound inside the `sprite` or `stage` block that plays it",
-                        ));
-                    }
-                    if !item.is_public() && !matches!(item, Item::Costume(_)) {
+                    if !item.is_public() && !matches!(item, Item::Costume(_) | Item::Sound(_)) {
                         let (name, pos) = item
                             .name()
                             .map(|name| (name.name.clone(), name.span.pos))
@@ -652,10 +642,18 @@ impl Globals {
             if plan.kind == ast::TargetKind::Stage {
                 for module in &plan.modules {
                     for item in items_of(module) {
-                        if let Item::Costume(costume) = item {
-                            if !globals.stage_costumes.contains(&costume.name) {
-                                globals.stage_costumes.push(costume.name.clone());
+                        match item {
+                            Item::Costume(costume) => {
+                                if !globals.stage_costumes.contains(&costume.name) {
+                                    globals.stage_costumes.push(costume.name.clone());
+                                }
                             }
+                            Item::Sound(sound) => {
+                                if !globals.stage_sounds.contains(&sound.name) {
+                                    globals.stage_sounds.push(sound.name.clone());
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -2518,60 +2516,29 @@ impl<'a> Unit<'a> {
         for item in &body {
             match item {
                 Item::Costume(decl) => {
-                    self.costumes.push(decl.name.clone());
-                    out.push(rasm::Item::Costume(rasm::CostumeDecl {
-                        name: decl.name.clone(),
-                        path: self.asset_path(&decl.path),
-                        center: decl
-                            .center
-                            .as_ref()
-                            .and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
-                        bitmap_resolution: decl.bitmap_resolution,
-                        pos: decl.span.pos,
-                        path_pos: decl.path_span.pos,
-                    }));
+                    self.push_costume(decl, &source, &mut out)?;
                 }
                 Item::Sound(decl) => {
-                    self.sounds.push(decl.name.clone());
-                    out.push(rasm::Item::Sound(rasm::SoundDecl {
-                        name: decl.name.clone(),
-                        path: self.asset_path(&decl.path),
-                        format: decl.format.clone(),
-                        rate: decl.rate,
-                        sample_count: decl.sample_count,
-                        pos: decl.span.pos,
-                        path_pos: decl.path_span.pos,
-                    }));
+                    self.push_sound(decl, &source, &mut out)?;
                 }
                 _ => {}
             }
         }
 
-        // A module's costumes belong to the targets that use it: the library
-        // declares the costume, the project wears it. `lib/case` is 53 of them —
-        // the case of every letter, as the costume a `switch` resolves by name —
-        // and the names have to be known before the bodies, for the same reason
-        // the target's own are. A name the target already declares wins.
+        // A module's costumes and sounds belong to the targets that use it:
+        // the library declares the asset, the project wears it. Modules arrive
+        // in `use` order with dependencies first, so the order is fixed.
         for module in &self.plan.modules {
             for item in items_of(module) {
-                let Item::Costume(decl) = item else {
-                    continue;
-                };
-                if self.costumes.iter().any(|name| name == &decl.name) {
-                    continue;
+                match item {
+                    Item::Costume(decl) => {
+                        self.push_costume(&decl, &module.source, &mut out)?;
+                    }
+                    Item::Sound(decl) => {
+                        self.push_sound(&decl, &module.source, &mut out)?;
+                    }
+                    _ => {}
                 }
-                self.costumes.push(decl.name.clone());
-                out.push(rasm::Item::Costume(rasm::CostumeDecl {
-                    name: decl.name.clone(),
-                    path: self.asset_path(&decl.path),
-                    center: decl
-                        .center
-                        .as_ref()
-                        .and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
-                    bitmap_resolution: decl.bitmap_resolution,
-                    pos: decl.span.pos,
-                    path_pos: decl.path_span.pos,
-                }));
             }
         }
 
@@ -3458,6 +3425,77 @@ impl<'a> Unit<'a> {
 
     /// Asset paths are written relative to the emitted raven-asm project, which
     /// lives in `<output>/asm`, so `--emit-asm` produces a buildable tree.
+    fn push_costume(
+        &mut self,
+        decl: &ast::CostumeDecl,
+        source: &Source,
+        out: &mut Vec<rasm::Item>,
+    ) -> Result<()> {
+        if self.costumes.iter().any(|name| name == &decl.name) {
+            return Err(Error::new(source.error(
+                decl.span.pos,
+                format!("`{}` is declared as a costume more than once", decl.name),
+            ))
+            .note("asset names are target-wide: a typed dropdown resolves a costume by its name")
+            .note("rename one of the costumes"));
+        }
+        let center = match &decl.center {
+            Some((x, y)) => {
+                let x = x.parse::<f64>().map_err(|_| {
+                    Error::new(source.error(
+                        decl.span.pos,
+                        "the costume's rotation centre x is not a number",
+                    ))
+                })?;
+                let y = y.parse::<f64>().map_err(|_| {
+                    Error::new(source.error(
+                        decl.span.pos,
+                        "the costume's rotation centre y is not a number",
+                    ))
+                })?;
+                Some((x, y))
+            }
+            None => None,
+        };
+        self.costumes.push(decl.name.clone());
+        out.push(rasm::Item::Costume(rasm::CostumeDecl {
+            name: decl.name.clone(),
+            path: self.asset_path(&decl.path),
+            center,
+            bitmap_resolution: decl.bitmap_resolution,
+            pos: decl.span.pos,
+            path_pos: decl.path_span.pos,
+        }));
+        Ok(())
+    }
+
+    fn push_sound(
+        &mut self,
+        decl: &ast::SoundDecl,
+        source: &Source,
+        out: &mut Vec<rasm::Item>,
+    ) -> Result<()> {
+        if self.sounds.iter().any(|name| name == &decl.name) {
+            return Err(Error::new(source.error(
+                decl.span.pos,
+                format!("`{}` is declared as a sound more than once", decl.name),
+            ))
+            .note("asset names are target-wide: a typed dropdown resolves a sound by its name")
+            .note("rename one of the sounds"));
+        }
+        self.sounds.push(decl.name.clone());
+        out.push(rasm::Item::Sound(rasm::SoundDecl {
+            name: decl.name.clone(),
+            path: self.asset_path(&decl.path),
+            format: decl.format.clone(),
+            rate: decl.rate,
+            sample_count: decl.sample_count,
+            pos: decl.span.pos,
+            path_pos: decl.path_span.pos,
+        }));
+        Ok(())
+    }
+
     fn asset_path(&self, path: &str) -> String {
         if Path::new(path).is_absolute() {
             return path.to_string();

@@ -176,6 +176,7 @@ pub enum P {
     Ge,
     Underscore,
     At,
+    Hash,
 }
 
 impl P {
@@ -214,6 +215,7 @@ impl P {
             P::Ge => ">=",
             P::Underscore => "_",
             P::At => "@",
+            P::Hash => "#",
         }
     }
 }
@@ -732,6 +734,7 @@ impl<'a> Lexer<'a> {
             }
             '>' => (P::Gt, 1),
             '@' => (P::At, 1),
+            '#' => (P::Hash, 1),
             '&' | '|' => {
                 return Err(self
                     .error(start, format!("unexpected `{c}`"))
