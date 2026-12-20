@@ -52,7 +52,8 @@ The runtime arrangement is called the virtual memory system (VMS):
 - `_heap` is a stage list holding growable runs for lists and maps.
 - A list or map has a three-cell handle in `_vms`: starting position, length and
   capacity.
-- Scalars, procedure results, loop counters and temporaries are cells in `_vms`.
+- Scalars, handles, procedure results, loop counters and temporaries are cells
+  in `_vms`; heap objects carry their header and items in `_heap`.
 - `layout.json` from `raven build --debug` records the meaning of every cell.
 
 The VMS is shared by every target and clone in the project. A project that
@@ -76,30 +77,32 @@ operations. State is declared with `let` and `const`, using the types
   `let` bindings may shadow outer local bindings. A `let` inside an `fn` body
   is block-scoped in the same way.
 - A `let` inside an `fn` uses one cell per declaration rather than a per-call
-  stack cell. A recursive `fn` that returns a value or takes a struct parameter
-  is rejected, so its frame cannot re-enter itself; a recursive void `fn`
-  without struct parameters is accepted only without VMS-cell allocations in
-  its body. Struct parameters use per-call VMS frames. Two scripts in one target
+  stack cell. A recursive `fn` that returns a value or takes a struct or
+  container parameter is rejected, so its frame cannot re-enter itself; a
+  recursive void `fn` without such parameters is accepted only without
+  VMS-cell allocations in its body. Struct and container parameters use
+  per-call VMS frames. Two scripts in one target
   that call the same yielding `fn` concurrently still share its non-frame
   cells.
 
 ## Types and values
 
 The scalar types are `num`, `str` and `bool`. Containers are `list<T>` and
-`map<K, V>` with scalar keys and values, and `struct` groups scalar fields and
-nested structs.
+`map<K, V>` with scalar keys and scalar or container values; list items may
+also be containers. `struct` groups scalar fields, nested structs, lists and
+maps. A container cannot hold a struct.
 
-Scalar values copy. Lists, maps and structs are owned places with their storage
-managed by the VMS: they cannot be assigned to another name, passed as a
-procedure or function parameter, or compared. Lists and maps are created by
-their declarations and mutated through methods; structs are created in
-`let` initializers, returned by an `fn`, or copied from another place, and
-accessed through fields.
+Scalar values copy. Lists, maps and structs are owned values managed by the
+VMS. A list or map is a heap handle; it can be created by a literal, assigned,
+passed to a function, cloned and returned. Nested containers are handles stored
+as items. A struct is created in a `let` initializer, returned by an `fn`, or
+copied from another place, and accessed through fields.
 
-A block-local struct binding has a move rule: assigning the whole binding to
-another struct destination moves it, after which the original name is reported
-as used after a move. Reading one field does not move the struct. Top-level and
-shared declarations are persistent state and remain copyable.
+A block-local struct or container binding has a move rule: using the whole
+binding as a value moves it, after which the original name is reported as used
+after a move. Reading one field does not move a struct. Top-level and shared
+declarations are persistent state and remain copyable. `clone()` deep-copies a
+struct's nested structs and containers.
 
 Type checking corresponds to the shapes Scratch 3 blocks accept:
 

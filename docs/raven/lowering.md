@@ -31,10 +31,14 @@ Runtime state is allocated in stage lists:
   field, owned handle, procedure result and temporary is a cell numbered from 1
   in source order. A project with no state emits no `_vms`. `const` occupies no
   cell.
-- `_heap` — declared only when a list or map can grow. A list/map handle is
-  three cells in `_vms` (base, length, capacity); its items are a run in `_vms`
-  when fixed or in `_heap` when the container can grow. Growth is handled by
-  helpers (`__vh_push`, `__vh_index`, `__vm_ensure`, ...).
+- `_heap` — declared only when a container is allocated or can grow. Mutated,
+  nested and block-local containers are heap objects: a numeric handle names a
+  run of header cells (base, length, capacity) followed by item cells. Static
+  top-level containers may keep their initial run in `_vms`; passing one to a
+  value or mutable function parameter copies it to the heap and back. Handles
+  are ordinary Scratch values, so a list or map can store another handle as an
+  item. Growth and access use helpers (`__vh_alloc`, `__vh_push`, `__vh_index`,
+  `__vm_ensure`, ...). Allocations are not reclaimed or garbage-collected.
 - `layout.json` records every cell and its source-level meaning.
 
 The arena is project-wide: every target and clone reads the same `_vms` and
@@ -56,8 +60,8 @@ hats and started by that script after initialization.
 | `x = e;` | one cell store |
 | `x += e;` | read, `+`, store (3 blocks) |
 | `x.y` | item of `_vms` at a constant field offset |
-| `x[i]` | `item (i) of x` (1 block when the index is constant, 2 otherwise) |
-| `l[i] = e` | ensure capacity if needed, then `replace item (i)` |
+| `x[i]` | for a heap-backed container, a handle read plus the index helper; a static flat container keeps direct Scratch list access |
+| `l[i] = e` | ensure capacity if needed, then write through the handle or `replace item (i)` |
 | `l.push(v)` / `pop` / `insert` / `remove` / `set` / `reverse` / `extend` | list block or a shared helper; these are statements |
 | map `get`/`get_or`/`set`/`remove`/`has` | key scan helpers and list access; `get` on a missing key is `""`, `get_or` uses its fallback |
 | `if c { a } else { b }` | one `control_if_else` (or `control_if`) |
@@ -74,9 +78,10 @@ hats and started by that script after initialization.
 | `a != b` | equals + `not` (2 blocks) |
 | `a < b`, `a > b` | one comparison; `<=`/`>=` are compare + `not` |
 | `a && b`, `a || b` | one eager `operator_and`/`operator_or` (both sides always run) |
-| `fn` call statement | one `procedures_call` to the generated custom block |
+| `fn` call statement | setup frame cells/arguments, one `procedures_call` to the generated custom block, then copy back borrowed `&mut` arguments |
 | scalar-returning `fn` call in an expression | call, copy the result cell, read it (2 blocks extra) |
 | struct-returning `fn` call in a `let`/`return`/tail | call, then copy the result frame into the destination cells |
+| list/map-returning `fn` call | call, read the result handle cell; assigning or passing it moves the handle from a block-local caller |
 | `macro` call | inlined at compile time, zero blocks of its own |
 | `return e` | store the result cell, `control_stop("this script")` |
 | `bool` literal | comparison `<1 = 1>` / `<1 = 0>` |
@@ -105,7 +110,9 @@ procedure's `proccode`
 `raven-re`; the raven compiler generates it from the declaration in source
 order. Parameter names and the return shape are visible in the expansion. An
 `fn` runs with `warp` only when the declaration says so; its result is stored in
-VMS cells that the call site copies or reads. `raven-opt` can inline a safe
+VMS cells that the call site copies or reads. Struct and list/map parameters,
+and struct/container returns, travel in per-call frames or handle cells and are
+not Scratch custom-block inputs. `raven-opt` can inline a safe
 call after lowering; use `raven build --no-optimize` to see the direct custom
 block call.
 

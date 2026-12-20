@@ -786,6 +786,16 @@ pub enum Expr {
         fields: Vec<(Ident, Expr)>,
         span: Span,
     },
+    /// `[a, b, c]` — a list literal in expression position.
+    List {
+        items: Vec<Expr>,
+        span: Span,
+    },
+    /// `map { "a": 1, "b": 2 }` — a map literal in expression position.
+    Map {
+        entries: Vec<(Expr, Expr)>,
+        span: Span,
+    },
     Unary {
         op: UnOp,
         operand: Box<Expr>,
@@ -820,7 +830,9 @@ impl Expr {
             | Expr::Interpolated { span, .. }
             | Expr::Field { span, .. }
             | Expr::Method { span, .. }
-            | Expr::Struct { span, .. } => *span,
+            | Expr::Struct { span, .. }
+            | Expr::List { span, .. }
+            | Expr::Map { span, .. } => *span,
             Expr::Name(path) => path.span,
             Expr::Call(call) => call.span,
             Expr::Macro(call) => call.span,

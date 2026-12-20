@@ -2801,14 +2801,18 @@ fn a_list_is_a_place_and_not_a_value() {
     let project = Project::new("list-value").sprite(
         "A",
         r#"sprite "A" {
-            let a: list<num> = [];
-            let b: list<num> = [];
-            on flag_clicked { b = a; }
+            on flag_clicked {
+                let a: list<num> = [1];
+                let b: list<num> = a;
+                looks::say(a.len());
+            }
         }"#,
     );
     let rendered = project.expect_error().render();
-    assert!(rendered.contains("`a` is a list"), "{rendered}");
-    assert!(rendered.contains("read an item with"), "{rendered}");
+    assert!(
+        rendered.contains("`a` is used after it was moved"),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -4143,24 +4147,31 @@ fn an_fn_can_finish_with_a_return_statement_on_every_path() {
 }
 
 #[test]
-fn an_fn_parameter_and_return_cannot_be_a_container() {
+fn an_fn_parameter_and_return_can_be_a_container() {
     let param = Project::new("fn-list-param").sprite(
         "A",
         r#"sprite "A" {
-            fn total(xs: list<num>) -> num { 0 }
-            on flag_clicked { looks::say(total()); }
+            let values: list<num> = [1, 2, 3];
+            fn total(xs: &list<num>) -> num { xs.len() }
+            on flag_clicked { looks::say(total(values)); }
         }"#,
     );
-    expect_error_contains(&param, "is `list<num>`, which is not a value");
+    let asm = param.expand();
+    assert!(asm.contains("__vh_alloc"), "{asm}");
+    assert!(asm.contains("proc total()"), "{asm}");
+    let _ = param.build();
 
     let ret = Project::new("fn-list-ret").sprite(
         "A",
         r#"sprite "A" {
-            fn make() -> list<num> { return 0; }
-            on flag_clicked { looks::say(1); }
+            fn make() -> list<num> { return [1, 2]; }
+            on flag_clicked {
+                let made: list<num> = make();
+                looks::say(made[2]);
+            }
         }"#,
     );
-    expect_error_contains(&ret, "cannot return `list<num>`");
+    let _ = ret.build();
 }
 
 /// One project has one green-flag event: the generated bootstrap. Every
@@ -4306,4 +4317,267 @@ fn a_top_level_let_starts_from_a_literal_and_pub_stays_at_the_top() {
         }"#,
     );
     expect_error_contains(&fn_pub, "only allowed on a top-level item");
+}
+
+#[test]
+fn nested_lists_are_allocated_cloned_and_indexed_through_handles() {
+    let project = Project::new("nested-lists").sprite(
+        "A",
+        r#"sprite "A" {
+            on flag_clicked {
+                let grid: list<list<num>> = [[1, 2], [3, 4]];
+                let copy: list<list<num>> = grid.clone();
+                grid[2].push(5);
+                looks::say(f"{grid[2][3]}{copy[2].len()}");
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("data_addtolist"), "{asm}");
+    let _ = project.build();
+}
+
+#[test]
+fn nested_maps_and_container_fields_are_handles() {
+    let project = Project::new("nested-maps").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Bag { items: list<num>, counts: map<str, list<num>> }
+            fn add_all(xs: &mut list<num>) -> num {
+                xs.push(7);
+                return xs.len();
+            }
+            on flag_clicked {
+                let bag: Bag = Bag { items: [1, 2], counts: map { "a": [3] } };
+                let n = add_all(bag.items);
+                bag.counts.get("a").push(n);
+                looks::say(f"{bag.items[3]}{bag.counts.get("a")[2]}");
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("__vh_push"), "{asm}");
+    let _ = project.build();
+}
+
+#[test]
+fn top_level_nested_literals_are_built_at_startup() {
+    let project = Project::new("top-nested").sprite(
+        "A",
+        r#"sprite "A" {
+            let grid: list<list<num>> = [[1, 2], [3, 4]];
+            let table: map<str, list<num>> = map { "a": [5, 6] };
+            on flag_clicked {
+                grid[2].push(5);
+                table.get("a").push(7);
+                looks::say(f"{grid[2][3]}{table.get("a")[3]}");
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("__vh_push"), "{asm}");
+    let _ = project.build();
+}
+
+#[test]
+fn a_shared_container_reference_cannot_change_nested_children() {
+    let project = Project::new("shared-nested").sprite(
+        "A",
+        r#"sprite "A" {
+            fn touch(xs: &list<list<num>>) {
+                xs[1].push(9);
+            }
+            on flag_clicked {
+                let grid: list<list<num>> = [[1, 2]];
+                touch(grid);
+            }
+        }"#,
+    );
+    expect_error_contains(
+        &project,
+        "`xs` is behind a shared `&` reference, so it cannot be changed",
+    );
+}
+
+#[test]
+fn a_loop_cannot_change_a_nested_child_of_the_list_it_walks() {
+    let project = Project::new("loop-nested").sprite(
+        "A",
+        r#"sprite "A" {
+            on flag_clicked {
+                let grid: list<list<num>> = [[1, 2], [3, 4]];
+                for row in grid {
+                    grid[1].push(5);
+                }
+            }
+        }"#,
+    );
+    expect_error_contains(&project, "while this `for` loop is walking it");
+}
+
+#[test]
+fn a_shared_container_reference_cannot_change_a_method_result() {
+    let project = Project::new("shared-nested-method").sprite(
+        "A",
+        r#"sprite "A" {
+            fn touch(bag: &map<str, list<num>>) {
+                bag.get("a").push(9);
+            }
+            on flag_clicked {
+                let bag: map<str, list<num>> = map { "a": [1] };
+                touch(bag);
+            }
+        }"#,
+    );
+    expect_error_contains(
+        &project,
+        "`bag` is behind a shared `&` reference, so it cannot be changed",
+    );
+}
+
+#[test]
+fn a_loop_cannot_change_a_child_reached_through_a_method() {
+    let project = Project::new("loop-nested-method").sprite(
+        "A",
+        r#"sprite "A" {
+            on flag_clicked {
+                let table: map<str, list<num>> = map { "a": [1] };
+                for key, value in table {
+                    table.get("a").push(5);
+                }
+            }
+        }"#,
+    );
+    expect_error_contains(&project, "while this `for` loop is walking it");
+}
+
+#[test]
+fn a_top_level_nested_map_can_start_empty() {
+    let project = Project::new("top-nested-empty-map").sprite(
+        "A",
+        r#"sprite "A" {
+            let table: map<str, list<num>> = [];
+            on flag_clicked {
+                table.set("a", [1]);
+                table.get("a").push(2);
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("__vh_push"), "{asm}");
+    let _ = project.build();
+}
+
+#[test]
+fn a_top_level_struct_field_can_hold_a_container() {
+    let project = Project::new("top-struct-container").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Bag { items: list<num>, counts: map<str, list<num>> }
+            let bag: Bag = Bag { items: [1, 2], counts: map { "a": [3] } };
+            on flag_clicked {
+                bag.items.push(4);
+                bag.counts.get("a").push(5);
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("__vh_push"), "{asm}");
+    let _ = project.build();
+}
+
+#[test]
+fn a_block_local_container_moves_and_clones() {
+    let moved = Project::new("container-move").sprite(
+        "A",
+        r#"sprite "A" {
+            on flag_clicked {
+                let first: list<num> = [1, 2];
+                let second: list<num> = first;
+                looks::say(first.len());
+                looks::say(second.len());
+            }
+        }"#,
+    );
+    expect_error_contains(&moved, "used after it was moved");
+
+    let cloned = Project::new("container-clone").sprite(
+        "A",
+        r#"sprite "A" {
+            on flag_clicked {
+                let first: list<num> = [1, 2];
+                let second: list<num> = first.clone();
+                second.push(3);
+                looks::say(first.len());
+            }
+        }"#,
+    );
+    let _ = cloned.build();
+}
+
+#[test]
+fn container_parameters_borrow_and_mutate_places() {
+    let project = Project::new("container-borrows").sprite(
+        "A",
+        r#"sprite "A" {
+            fn add_one(xs: &mut list<num>) { xs.push(1); }
+            fn read_it(xs: &list<num>) -> num { xs.len() }
+            on flag_clicked {
+                let values: list<num> = [1, 2];
+                add_one(values);
+                looks::say(read_it(values));
+            }
+        }"#,
+    );
+    let _ = project.build();
+
+    let conflict = Project::new("container-borrow-conflict").sprite(
+        "A",
+        r#"sprite "A" {
+            fn read_two(a: &list<num>, b: &mut list<num>) -> num { a.len() + b.len() }
+            on flag_clicked {
+                let values: list<num> = [1, 2];
+                looks::say(read_two(values, values));
+            }
+        }"#,
+    );
+    expect_error_contains(&conflict, "also borrowed as immutable");
+
+    let shared_write = Project::new("container-shared-write").sprite(
+        "A",
+        r#"sprite "A" {
+            fn touch(xs: &list<num>) { xs.push(1); }
+            on flag_clicked {
+                let values: list<num> = [1, 2];
+                touch(values);
+            }
+        }"#,
+    );
+    expect_error_contains(
+        &shared_write,
+        "`xs` is behind a shared `&` reference, so it cannot be changed",
+    );
+}
+
+#[test]
+fn nested_literals_use_expected_types_and_structs_clone_containers() {
+    let project = Project::new("nested-literal-clone").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Bag { items: list<num>, counts: map<str, list<num>> }
+            fn make_bag(n: num) -> Bag {
+                let bag: Bag = Bag { items: [n], counts: map { "a": [n, n + 1] } };
+                return bag;
+            }
+            on flag_clicked {
+                let bag: Bag = make_bag(1);
+                let copy: Bag = bag.clone();
+                copy.items.push(5);
+                let grid: list<list<num>> = [[1], [2, 3]];
+                grid[1].push(4);
+                looks::say(f"{bag.items.len()}{bag.counts.get("a")[2]}{copy.items.len()}");
+            }
+        }"#,
+    );
+    let _ = project.build();
 }

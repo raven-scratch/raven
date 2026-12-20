@@ -11,13 +11,14 @@ their own numeric and string coercions.
 | `num` | A Scratch number. |
 | `str` | A Scratch string. |
 | `bool` | A Boolean value used by Scratch's hexagonal inputs. `true` and `false` are emitted as `<1 = 1>` and `<1 = 0>`; a stored Boolean is read by comparing the cell with `"true"`. |
-| `list<T>` | An owned list of scalar items. `T` is a scalar type. |
-| `map<K, V>` | An owned map from scalar keys to scalar values. |
-| `struct` | An owned fixed-sized record whose fields are scalars or other structs. |
+| `list<T>` | A list whose items are scalars or nested lists and maps. |
+| `map<K, V>` | A map from scalar keys to scalar or nested container values. |
+| `struct` | A record whose fields are scalars, nested structs, lists or maps. |
 | `Costume`, `Backdrop`, `Sound`, `Sprite`, `Key`, … | A typed dropdown value. It is stored as Scratch's string but only fills the matching menu slot. |
 
-The scalar types are `num`, `str` and `bool`. Container element types, map key
-types and map value types are scalars.
+The scalar types are `num`, `str` and `bool`. Container element types and map
+value types may be scalars or containers; map keys are scalars. A list or map
+cannot hold a `struct`, and a struct cannot be a map key.
 
 ### Conversions and operators
 
@@ -44,13 +45,18 @@ Storage is allocated in a project-wide arena called the virtual memory system
 (VMS). The arena is represented by stage lists:
 
 - `_vms` contains fixed cells. Top-level `let` declarations, block `let`
-  bindings, loop counters, list/map handles, struct fields, procedure results
-  and compiler temporaries are cells in this list.
-- `_heap` is created only when a list or map can grow. It stores the items of
-  growable containers.
-- A list or map is represented by three cells in `_vms`: starting position,
-  length and capacity. Its items are stored either in `_vms` when the storage is
-  fixed or in `_heap` when it can grow.
+  bindings, loop counters, handles, struct fields, function frames and
+  compiler temporaries are cells in this list.
+- `_heap` is created only when a container is allocated or can grow. It stores
+  object headers (base, length, capacity) and their item cells.
+- A mutable list or map value is a heap object addressed by a numeric handle.
+  Static top-level containers may keep their initial cells in `_vms`; passing
+  one to a function that can change it copies it to the heap and back. Nested
+  containers, block-local containers and function results are heap handles.
+  Allocations live for the project run; containers are not garbage collected.
+  `clear()`, `pop()` and `remove()` release the items they remove, but a
+  container's header is not reused. Keep long-running loops from creating
+  unbounded new containers.
 - All targets and clones share the same project arena.
 - Cells are numbered from 1 in deterministic source order. `raven build --debug`
   writes the cell map to `layout.json`; `raven expand` shows the accesses in the
@@ -77,29 +83,32 @@ Broadcast messages are stored in the project's broadcast table.
   when the inner block ends. Block-local `let` declarations are initialized
   whenever their block runs.
 - A `let` inside an `fn` is one cell per declaration, not a per-call frame.
-  A recursive `fn` that returns a value or takes a struct parameter is rejected,
-  because its result or argument frame could re-enter itself. A recursive void
-  `fn` is accepted only when it takes no struct parameters and allocates no VMS
-  cells (`let` or a `for` counter), which would otherwise be shared by every
-  call. Two scripts in the same target that call the same yielding `fn`
-  concurrently still share its non-frame cells; struct parameters live in the
-  per-call frame.
+  A recursive `fn` that returns a value or takes a struct or container
+  parameter is rejected, because its result or argument frame could re-enter
+  itself. A recursive void `fn` is accepted only when it takes no frame
+  parameters and allocates no VMS cells (`let` or a `for` counter), which would
+  otherwise be shared by every call. Two scripts in the same target that call
+  the same yielding `fn` concurrently still share its non-frame cells; struct
+  and container parameters live in the per-call frame.
 
 ## Values, containers and structs
 
 Scalar values and dropdown values copy. `list<T>`, `map<K, V>` and `struct` are
-owned places. A list or map cannot be assigned to another name, passed as a
-function argument or returned; it is created by its declaration and mutated
-through its methods. A struct exists in a top-level `let`, a block-local
-`let`, as a field of another struct, or as the result of an `fn` call used to
-initialize a `let`/`return` destination.
+owned values made of places. A list or map can be initialized from a literal, a
+method result, another container, a field, an index or a function return. It
+can be assigned, compared only through its methods, passed to a function and
+returned. Lists and maps may be nested to any depth; a list or map cannot hold
+a struct.
 
-A block-local struct binding is the one owner of its frame. Copying the whole
-binding (`let b: Point = a;`, passing it to a struct destination, or returning
-it) moves the frame and leaves `a` unusable in the rest of that block. Reading a
-single field does not move it. Top-level and shared declarations are persistent
-state and can be copied from repeatedly. `a.clone()` makes an owned copy without
-moving `a`.
+A block-local struct or container binding is the one owner of its value. Using
+the whole binding as a value (`let b: Point = a;`, passing it to a value
+parameter or destination, or returning it) moves it and leaves `a` unusable in
+the rest of that block. Reading a single field does not move a struct; reading
+an item through an index or copying a field out does not move its container.
+Top-level and shared declarations are persistent state and can be copied from
+repeatedly. `a.clone()` makes a deep owned copy without moving `a`: struct
+fields and nested containers are copied recursively, so changing the clone's
+nested containers leaves the original unchanged.
 
 ### Lists
 
@@ -125,13 +134,17 @@ a zero-based project when the value is absent. The index base applies to
 `.first()` and `.last()` are unaffected. A `for x in xs` loop uses an internal
 one-based cursor regardless of the project's index base.
 
-List literals initialize fixed runs. Lists whose size can change use the heap.
-Growth is performed by shared helper procedures in the generated raven-asm.
+List literals may be nested when the expected type says so, for example
+`[[1, 2], [3]]` or `[n, n + 1]` inside a typed struct field or map value.
+Lists whose size can change use the heap; growth is performed by shared helper
+procedures in the generated raven-asm. `clone()` copies a list and all nested
+containers inside it.
 
 ### Maps
 
-A map stores alternating key and value cells. Keys and values are scalar types.
-Methods:
+A map stores alternating key and value cells. Keys are scalars; values may be
+scalars or containers. `map { "a": [1, 2] }` builds a non-empty map literal;
+`[]` is the empty map form. Methods:
 
 - `m.get(k)` returns the value or the empty string when the key is absent;
 - `m.get_or(k, fallback)` returns the value when the key is present, otherwise
@@ -141,10 +154,13 @@ Methods:
 - `m.remove(k)` removes a pair;
 - `m.len()` returns the number of pairs.
 
-Keys are compared with Scratch `=`. A map declaration starts empty, for example
-`let scores: map<str, num> = [];`; pairs are added with `m.set(k, v)`. Walk a
+Keys are compared with Scratch `=`. A map starts from `map { ... }` or from `[]`
+for an empty map, for example `let scores: map<str, num> = [];`; pairs can be
+added with `m.set(k, v)`. Walk a
 map with `for k, v in scores { ... }`, which visits each pair once in the map's
-stored order.
+stored order. `m.get(k)` returns a handle for a container value; mutating that
+handle changes the value stored in the map. `clone()` deep-copies the map and
+its container values.
 
 ### Loops and places
 
@@ -165,9 +181,9 @@ let origin: Point = Point { x: 0, y: 0 };
 origin.x = 10;
 ```
 
-Fields are laid out in declaration order at constant offsets within the struct's
-cells. Structs can be nested. A struct can contain scalar fields or other
-structs, not lists or maps. A struct has at most 64 cells.
+Fields are laid out in declaration order within the struct's frame. Structs can
+be nested. A struct field may be a scalar, another struct or a list/map handle.
+A struct has at most 64 cells (each list/map field occupies one handle cell).
 
 A struct type belongs to the target or module that declares it. A struct cannot
 cross a module boundary. It may be a parameter type and the return type of an
@@ -175,15 +191,17 @@ cross a module boundary. It may be a parameter type and the return type of an
 appear as a `let` initializer, a `return` value, or another `fn`'s tail
 expression.
 
-- Parameters may be `num`, `str`, `bool`, a dropdown type, or a struct. Copy
+- Parameters may be `num`, `str`, `bool`, a dropdown type, a struct, or a list/map. Copy
   parameters (`num`, `str`, `bool`, dropdown values) are declared without a
   reference: `fn f(n: num, c: Costume)`. They correspond to Scratch custom-block
-  inputs and are read by the generated argument reporter blocks. A struct
-  parameter is passed by value by default (`p: Point`), moving a block-local
-  argument; `p: &Point` borrows it for reading, and `p: &mut Point` borrows it
-  for reading and writing. Struct parameters travel in per-call VMS frames, so
+  inputs and are read by the generated argument reporter blocks. A struct or
+  container parameter is passed by value by default (`p: Point`, `xs: list<num>`),
+  moving a block-local argument; `p: &Point` / `xs: &list<num>` borrow for
+  reading, and `&mut` borrows for reading and writing. These parameters travel
+  in per-call VMS frames, so
   the generated Scratch custom block takes only the copy parameters and the
-  `fn` writes borrowed arguments back after the call.
+  `fn` writes borrowed struct frames and fixed top-level container copies back
+  after the call.
 - Borrows are checked at every call across all arguments: two `&` borrows of
   the same variable are allowed, two `&mut` borrows or an overlapping `&` and
   `&mut` borrow are errors, and a variable cannot be moved while borrowed. The
@@ -196,26 +214,27 @@ expression.
 - References exist only as parameter modes. There is no `&place` expression and
   no reference type for a binding, field or return type, so a borrow cannot be
   stored or returned out of the call.
-- Struct argument and result frames are fixed VMS cells, not a reentrant call
-  stack. A `fn` with a struct parameter or result is rejected if it calls
+- Struct/container argument and result frames are fixed VMS cells, not a
+  reentrant call stack. A `fn` with a frame parameter or result is rejected if it calls
   itself; two scripts in the same target can still call the same yielding `fn`
   at the same time, and then both calls share its frame cells. Use `warp` or
   arrange for one call to finish before the other starts when that matters.
 - There is no separate `proc`. An `fn` without a return type is a procedure
   with no value and compiles to one Scratch custom block.
-- An `fn` may declare a return type: `num`, `str`, `bool` or a struct. A scalar
-  return value is written to a VMS cell; a struct return is copied into a VMS
-  field frame. The function stops with Scratch's stop-this-script block, and a
-  call in an expression calls the generated operation and reads the cell (or
-  copies the frame). `return;` is accepted only in a void `fn`; a value-returning
+- An `fn` may declare a return type: `num`, `str`, `bool`, a struct, or a
+  list/map. A scalar return value is written to a VMS cell; struct and container
+  returns are copied into a VMS frame/handle. The function stops with Scratch's
+  stop-this-script block, and a call in an expression calls the generated
+  operation and reads the cell (or copies the frame/handle). `return;` is
+  accepted only in a void `fn`; a value-returning
   `fn` must return on every path. A recursive `fn` that returns a value is rejected.
 - An `fn` may write `warp` after its parameters (and return type, when present)
   and before its body to enable Scratch's run-without-screen-refresh option.
   Without `warp` the generated custom block yields normally.
 - A block `let` may shadow an outer parameter or local of the same name; the
   inner name wins until its block ends. A `fn` parameter may be borrowed
-  (`&T`/`&mut T`) or taken by value, and a struct argument passed by value moves
-  its block-local owner.
+  (`&T`/`&mut T`) or taken by value, and a struct/container argument passed by
+  value moves its block-local owner.
 
 ## Purity and macro arguments
 

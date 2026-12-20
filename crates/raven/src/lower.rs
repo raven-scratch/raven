@@ -196,12 +196,20 @@ pub fn compile(program: &Program) -> Result<Output> {
     let mut boot_writes = Vec::new();
     for var in &globals.vars {
         if var.is_list {
-            boot_writes.extend(list_reset_stmts(
-                var.cell,
-                var.dynamic,
-                &var.items,
-                written.contains(&var.name),
-            ));
+            if let Some((_, resets)) = globals
+                .nested_resets
+                .iter()
+                .find(|(name, _)| name == &var.name)
+            {
+                boot_writes.extend(resets.iter().cloned());
+            } else {
+                boot_writes.extend(list_reset_stmts(
+                    var.cell,
+                    var.dynamic,
+                    &var.items,
+                    written.contains(&var.name),
+                ));
+            }
         } else {
             boot_writes.push(cell_write(var.cell, literal_to_expr(&var.init)));
         }
@@ -582,6 +590,9 @@ impl VarInfo {
 pub struct Globals {
     vars: Vec<VarInfo>,
     broadcasts: Vec<String>,
+    /// Reset statements for nested containers whose initial trees are laid out
+    /// statically in the heap.
+    nested_resets: Vec<(String, Vec<rasm::Stmt>)>,
     /// The hidden broadcast that starts user green-flag scripts after the
     /// top-level `let` bootstrap has run, when the program has one.
     boot_broadcast: Option<String>,
@@ -664,6 +675,25 @@ impl Globals {
                         seen.insert(var.name.name.clone(), unit.path.clone());
                         if !var.public {
                             continue;
+                        }
+                        if let Some(ty) = var.ty {
+                            if nested_container_ty(ty) {
+                                let (handle, resets) =
+                                    nested_container_decl(var, ty, &unit.source, memory)?;
+                                let info = VarInfo {
+                                    name: var.name.name.clone(),
+                                    ty,
+                                    init: rasm::Literal::Str(String::new()),
+                                    items: Vec::new(),
+                                    is_list: true,
+                                    storage,
+                                    dynamic: true,
+                                    cell: handle,
+                                };
+                                globals.nested_resets.push((info.name.clone(), resets));
+                                globals.vars.push(info);
+                                continue;
+                            }
                         }
                         let mut info = var_info(var, storage, &unit.source)?;
                         if info.ty.is_place() {
@@ -1088,6 +1118,197 @@ fn var_info(var: &ast::VarDecl, storage: Storage, source: &Source) -> Result<Var
     })
 }
 
+fn is_container_ty(ty: Ty) -> bool {
+    matches!(ty, Ty::List(_) | Ty::Map(_, _))
+}
+
+/// Whether a type contains a list or map inside another list or map.
+fn nested_container_ty(ty: Ty) -> bool {
+    match ty {
+        Ty::List(element) => is_container_ty(*element) || nested_container_ty(*element),
+        Ty::Map(key, value) => {
+            is_container_ty(*key)
+                || nested_container_ty(*key)
+                || is_container_ty(*value)
+                || nested_container_ty(*value)
+        }
+        _ => false,
+    }
+}
+
+/// Add one part of a nested literal: a scalar becomes an item, a container
+/// becomes a handle to the child laid out before it.
+fn static_nested_part(
+    expr: &Expr,
+    want: Ty,
+    source: &Source,
+    memory: &mut Memory,
+    items: &mut Vec<rasm::Literal>,
+    resets: &mut Vec<rasm::Stmt>,
+) -> Result<()> {
+    if is_container_ty(want) {
+        let (handle, mut child) = static_nested_expr(expr, want, source, memory)?;
+        resets.append(&mut child);
+        items.push(rasm::Literal::Number(handle.to_string()));
+        return Ok(());
+    }
+    let literal = top_level_literal(expr, source)?;
+    if literal.ty() != want {
+        return Err(Error::new(
+            source
+                .error(
+                    expr.span().pos,
+                    format!(
+                        "this item is `{}`, but the container holds `{}`",
+                        literal.ty().name(),
+                        want.name()
+                    ),
+                )
+                .span(expr.span().len.max(1)),
+        ));
+    }
+    items.push(to_literal(&literal));
+    Ok(())
+}
+
+fn static_nested_items(
+    exprs: &[Expr],
+    want: Ty,
+    span: Span,
+    source: &Source,
+    memory: &mut Memory,
+) -> Result<(usize, Vec<rasm::Stmt>)> {
+    let Ty::List(element) = want else {
+        return Err(Error::new(
+            source
+                .error(
+                    span.pos,
+                    format!("expected `{}`, found a list literal", want.name()),
+                )
+                .span(span.len.max(1)),
+        ));
+    };
+    let mut items = Vec::new();
+    let mut resets = Vec::new();
+    for expr in exprs {
+        static_nested_part(expr, *element, source, memory, &mut items, &mut resets)?;
+    }
+    let handle = memory.alloc_heap_complex(&items);
+    resets.extend(nested_node_reset(handle, &items));
+    Ok((handle, resets))
+}
+
+fn static_nested_expr(
+    expr: &Expr,
+    want: Ty,
+    source: &Source,
+    memory: &mut Memory,
+) -> Result<(usize, Vec<rasm::Stmt>)> {
+    match (want, expr) {
+        (Ty::List(_), Expr::List { items, span }) => {
+            static_nested_items(items, want, *span, source, memory)
+        }
+        (Ty::Map(key, value), Expr::Map { entries, span }) => {
+            let mut items = Vec::new();
+            let mut resets = Vec::new();
+            for (key_expr, value_expr) in entries {
+                static_nested_part(key_expr, *key, source, memory, &mut items, &mut resets)?;
+                static_nested_part(value_expr, *value, source, memory, &mut items, &mut resets)?;
+            }
+            let handle = memory.alloc_heap_complex(&items);
+            resets.extend(nested_node_reset(handle, &items));
+            let _ = span;
+            Ok((handle, resets))
+        }
+        (Ty::Map(..), Expr::List { items, .. }) if items.is_empty() => {
+            let handle = memory.alloc_heap_complex(&[]);
+            let resets = nested_node_reset(handle, &[]);
+            Ok((handle, resets))
+        }
+        (want, _) => Err(Error::new(
+            source
+                .error(
+                    expr.span().pos,
+                    format!(
+                        "a top-level `let` of type `{}` starts from a literal without computed expressions",
+                        want.name()
+                    ),
+                )
+                .span(expr.span().len.max(1))
+                .note("use a matching list or map literal"),
+        )),
+    }
+}
+
+fn nested_node_reset(handle: usize, items: &[rasm::Literal]) -> Vec<rasm::Stmt> {
+    let base = if items.is_empty() { 0 } else { handle + HANDLE };
+    let mut out = vec![
+        arena_write(
+            handle + H_BASE,
+            Space::Heap.list(),
+            mk_num(base.to_string()),
+        ),
+        arena_write(
+            handle + H_LEN,
+            Space::Heap.list(),
+            mk_num(items.len().to_string()),
+        ),
+        arena_write(
+            handle + H_CAP,
+            Space::Heap.list(),
+            mk_num(items.len().to_string()),
+        ),
+    ];
+    for (index, item) in items.iter().enumerate() {
+        out.push(arena_write(
+            handle + HANDLE + index,
+            Space::Heap.list(),
+            literal_to_expr(item),
+        ));
+    }
+    out
+}
+
+fn nested_container_decl(
+    var: &ast::VarDecl,
+    ty: Ty,
+    source: &Source,
+    memory: &mut Memory,
+) -> Result<(usize, Vec<rasm::Stmt>)> {
+    match (ty, &var.init) {
+        (Ty::List(_), ast::Initializer::Items(exprs)) => {
+            let items = match &var.init {
+                ast::Initializer::Items(items) => items,
+                _ => exprs,
+            };
+            static_nested_items(items, ty, var.name.span, source, memory)
+        }
+        (Ty::List(_), ast::Initializer::Value(Expr::List { items, span })) => {
+            static_nested_items(items, ty, *span, source, memory)
+        }
+        (Ty::Map(..), ast::Initializer::Value(expr @ Expr::Map { .. })) => {
+            static_nested_expr(expr, ty, source, memory)
+        }
+        (Ty::Map(..), ast::Initializer::Items(items)) if items.is_empty() => {
+            let handle = memory.alloc_heap_complex(&[]);
+            let resets = nested_node_reset(handle, &[]);
+            Ok((handle, resets))
+        }
+        _ => Err(Error::new(
+            source
+                .error(
+                    var.name.span.pos,
+                    format!(
+                        "`{}` is `{}`, so it starts from a matching list or map literal",
+                        var.name.name,
+                        ty.name()
+                    ),
+                )
+                .span(var.name.span.len.max(1)),
+        )),
+    }
+}
+
 /// A top-level `let` starts from a literal, so its value can be written by the
 /// single green-flag bootstrap without pulling target-local code into it.
 fn top_level_literal(expr: &Expr, source: &Source) -> Result<ast::Literal> {
@@ -1185,6 +1406,8 @@ enum Container {
     /// A run of an arena: a [`HANDLE`]-cell handle at a constant index, and the
     /// items after it at indices only the run's length knows.
     Vms { handle: usize, space: Space },
+    /// A handle computed at run time, in a cell of the space's arena.
+    Dynamic { handle: rasm::Expr, space: Space },
 }
 
 impl Container {
@@ -1197,6 +1420,10 @@ impl Container {
             Container::Vms { handle, space } => mk_call(
                 "data_itemoflist",
                 vec![item_at(*handle, *space, index), mk_str(space.list())],
+            ),
+            Container::Dynamic { handle, space } => mk_call(
+                "data_itemoflist",
+                vec![dynamic_item_at(handle, *space, index), mk_str(space.list())],
             ),
         }
     }
@@ -1212,6 +1439,14 @@ impl Container {
                 "data_replaceitemoflist",
                 vec![item_at(*handle, *space, index), mk_str(space.list()), value],
             ),
+            Container::Dynamic { handle, space } => mk_stmt(
+                "data_replaceitemoflist",
+                vec![
+                    dynamic_item_at(handle, *space, index),
+                    mk_str(space.list()),
+                    value,
+                ],
+            ),
         }
     }
 
@@ -1220,6 +1455,7 @@ impl Container {
         match self {
             Container::Scratch(name) => mk_call("data_lengthoflist", vec![mk_str(name.clone())]),
             Container::Vms { handle, space } => read_cell(handle + H_LEN, *space),
+            Container::Dynamic { handle, space } => dynamic_header(handle, *space, H_LEN),
         }
     }
 }
@@ -1232,6 +1468,36 @@ impl Container {
 /// keeps `xs[1]` a single read.
 fn item_at(handle: usize, space: Space, index: rasm::Expr) -> rasm::Expr {
     let base = read_cell(handle + H_BASE, space);
+    let literal = match &index {
+        rasm::Expr::Number(text, _) => text.parse::<i64>().ok(),
+        _ => None,
+    };
+    match literal {
+        Some(1) => base,
+        Some(value) => mk_call("operator_add", vec![base, mk_num((value - 1).to_string())]),
+        None => mk_call(
+            "operator_add",
+            vec![base, mk_call("operator_subtract", vec![index, mk_num("1")])],
+        ),
+    }
+}
+
+/// `item (handle + offset) of <space>`, for a handle computed at run time.
+fn dynamic_header(handle: &rasm::Expr, space: Space, offset: usize) -> rasm::Expr {
+    let at = if offset == 0 {
+        handle.clone()
+    } else {
+        mk_call(
+            "operator_add",
+            vec![handle.clone(), mk_num(offset.to_string())],
+        )
+    };
+    mk_call("data_itemoflist", vec![at, mk_str(space.list())])
+}
+
+/// The index of the `i`-th item of a dynamic handle's run.
+fn dynamic_item_at(handle: &rasm::Expr, space: Space, index: rasm::Expr) -> rasm::Expr {
+    let base = dynamic_header(handle, space, H_BASE);
     let literal = match &index {
         rasm::Expr::Number(text, _) => text.parse::<i64>().ok(),
         _ => None,
@@ -1343,6 +1609,8 @@ fn arena_add(space: Space, value: rasm::Expr) -> rasm::Stmt {
 /// Which memory-manager helper a program needs.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Helper {
+    /// Allocate a fresh empty container in the heap.
+    Alloc,
     /// Grow a handle's capacity to at least `want`.
     Reserve,
     /// Append one item.
@@ -1365,6 +1633,7 @@ impl Helper {
     /// How many temporaries the helper's body needs.
     fn temps(self) -> usize {
         match self {
+            Helper::Alloc => 1,
             Helper::Reserve => 6,
             Helper::Push => 1,
             Helper::Insert => 3,
@@ -1380,6 +1649,7 @@ impl Helper {
     fn params(self) -> &'static [(&'static str, rasm::ParamKind)] {
         use rasm::ParamKind;
         match self {
+            Helper::Alloc => &[("out", ParamKind::Number)],
             Helper::Reserve => &[("want", ParamKind::Number)],
             Helper::Push => &[("value", ParamKind::String)],
             Helper::Insert => &[("at", ParamKind::Number), ("value", ParamKind::String)],
@@ -1398,6 +1668,7 @@ impl Helper {
 /// The raven-asm name of a helper, by the space it works in.
 fn helper_name(kind: Helper, space: Space) -> String {
     let word = match kind {
+        Helper::Alloc => "alloc",
         Helper::Reserve => "reserve",
         Helper::Push => "push",
         Helper::Insert => "insert",
@@ -1450,6 +1721,13 @@ fn helper_proc(kind: Helper, space: Space, temps: &[usize]) -> rasm::Item {
     let base = || handle_base(space);
     let mut body: Vec<rasm::Stmt> = Vec::new();
     match kind {
+        Helper::Alloc => {
+            body.push(w(0, op("operator_add", arena_length(space), mk_num("1"))));
+            body.push(arena_add(space, op("operator_add", r(0), mk_num("3"))));
+            body.push(arena_add(space, mk_num("0")));
+            body.push(arena_add(space, mk_num("0")));
+            body.push(out_write(space, r(0)));
+        }
         // cap, newcap, oldbase, len, newbase, i
         Helper::Reserve => {
             body.push(w(0, handle_cell(space, H_CAP)));
@@ -2003,7 +2281,7 @@ struct ParamInfo {
 
 impl ParamInfo {
     fn is_frame(&self) -> bool {
-        matches!(self.ty, Ty::Struct(_))
+        matches!(self.ty, Ty::Struct(_) | Ty::List(_) | Ty::Map(_, _))
     }
 }
 
@@ -2366,6 +2644,24 @@ impl<'a> Unit<'a> {
                 }
                 let is_stage = !is_module && self.plan.kind == ast::TargetKind::Stage;
                 let storage = storage_of(var, source, is_stage, is_module)?;
+                if let Some(ty) = var.ty {
+                    if nested_container_ty(ty) {
+                        let (handle, resets) = nested_container_decl(var, ty, source, self.memory)?;
+                        let info = VarInfo {
+                            name: var.name.name.clone(),
+                            ty,
+                            init: rasm::Literal::Str(String::new()),
+                            items: Vec::new(),
+                            is_list: true,
+                            storage,
+                            dynamic: true,
+                            cell: handle,
+                        };
+                        self.bootstrap.extend(resets);
+                        self.locals.push(info);
+                        return Ok(());
+                    }
+                }
                 let mut info = var_info(var, storage, source)?;
                 if let Ty::Struct(id) = info.ty {
                     // A struct is a frame: `size` cells, the first of which is
@@ -2373,7 +2669,9 @@ impl<'a> Unit<'a> {
                     let layout = self.struct_of(id, source, var.name.span)?;
                     let base = self.memory.alloc_fixed_cells(layout.size);
                     info.cell = base;
-                    self.init_struct(base, &layout, &var.init, source, var.name.span)?;
+                    let resets =
+                        self.init_struct(base, &layout, &var.init, source, var.name.span)?;
+                    self.bootstrap.extend(resets);
                     self.base_scope.insert(
                         var.name.name.clone(),
                         Local {
@@ -2454,24 +2752,10 @@ impl<'a> Unit<'a> {
                 let mut params = Vec::with_capacity(decl.params.len());
                 for param in &decl.params {
                     match param.ty {
-                        Ty::List(_) | Ty::Map(_, _) => {
-                            return Err(Error::new(
-                                source
-                                    .error(
-                                        param.name.span.pos,
-                                        format!(
-                                            "`fn` parameter `{}` is `{}`, which is not a value",
-                                            param.name.name,
-                                            param.ty.name()
-                                        ),
-                                    )
-                                    .span(param.name.span.len.max(1))
-                                    .note("a list or map is a declaration in the VMS; pass its scalars or a struct frame instead"),
-                            ));
-                        }
-                        Ty::Struct(_) => {
+                        Ty::Struct(_) | Ty::List(_) | Ty::Map(_, _) => {
                             // A frame is copied into the function's parameter
-                            // cells by the caller; it is not a Scratch input.
+                            // cells by the caller; a list or map is one handle
+                            // cell; neither is a Scratch input.
                         }
                         other => {
                             if param.mode != ast::ParamMode::Value {
@@ -2504,19 +2788,6 @@ impl<'a> Unit<'a> {
                         mode: param.mode,
                         scratch,
                     });
-                }
-                if let Some(ret) = decl.ret {
-                    if matches!(ret, Ty::List(_) | Ty::Map(_, _)) {
-                        return Err(Error::new(
-                            source
-                                .error(
-                                    decl.name.span.pos,
-                                    format!("`{}` cannot return `{}`", decl.name.name, ret.name()),
-                                )
-                                .span(decl.name.span.len.max(1))
-                                .note("a list or map is a declaration in the VMS, not a value; return a `num`, `str`, `bool` or `struct`"),
-                        ));
-                    }
                 }
                 if let Some(tail) = &decl.tail {
                     if decl.ret.is_none() {
@@ -2940,7 +3211,7 @@ impl<'a> Unit<'a> {
             self.scopes.push(HashMap::new());
             let built: Result<Vec<rasm::Stmt>> = (|| {
                 for slot in &slots {
-                    let (Some(offset), Ty::Struct(_)) = (slot.offset, slot.param.ty) else {
+                    let Some(offset) = slot.offset else {
                         continue;
                     };
                     let access = match slot.param.mode {
@@ -2969,6 +3240,34 @@ impl<'a> Unit<'a> {
                             let hoisted = std::mem::take(&mut self.pre);
                             statements.extend(hoisted);
                             statements.append(&mut writes);
+                            statements.push(mk_stmt("control_stop", vec![mk_str("this script")]));
+                        }
+                        Some(want) if want.is_list() || matches!(want, Ty::Map(..)) => {
+                            let (container, ty) =
+                                self.container_value(tail, &info.source, &info.params)?;
+                            expect(
+                                &Typed {
+                                    expr: mk_num("0"),
+                                    ty,
+                                    span: tail.span(),
+                                },
+                                want,
+                                "the returned value",
+                                &info.source,
+                            )?;
+                            let handle = match container {
+                                Container::Dynamic { handle, .. } => handle,
+                                Container::Vms { handle, .. } => mk_num(handle.to_string()),
+                                Container::Scratch(_) => {
+                                    return Err(Error::new(info.source.error(
+                                        tail.span().pos,
+                                        "a Scratch list cannot be returned",
+                                    )));
+                                }
+                            };
+                            let hoisted = std::mem::take(&mut self.pre);
+                            statements.extend(hoisted);
+                            statements.push(cell_write(cell, handle));
                             statements.push(mk_stmt("control_stop", vec![mk_str("this script")]));
                         }
                         Some(want) => {
@@ -3080,6 +3379,19 @@ impl<'a> Unit<'a> {
         mk_stmt(helper_name(kind, space), all)
     }
 
+    fn helper_stmt_handle(
+        &mut self,
+        kind: Helper,
+        handle: rasm::Expr,
+        space: Space,
+        args: Vec<rasm::Expr>,
+    ) -> rasm::Stmt {
+        self.need_helper(kind, space);
+        let mut all = vec![handle];
+        all.extend(args);
+        mk_stmt(helper_name(kind, space), all)
+    }
+
     // -- the running script's stack ---------------------------------------
 
     /// A cell for the body being lowered. Every body cell is a VMS cell.
@@ -3184,16 +3496,7 @@ impl<'a> Unit<'a> {
         match ty {
             Ty::Num | Ty::Str | Ty::Bool => Ok(1),
             Ty::Struct(id) => Ok(self.struct_of(id, source, span)?.size),
-            Ty::List(_) | Ty::Map(..) => Err(Error::new(
-                source
-                    .error(
-                        span.pos,
-                        format!("`{}` cannot be a struct field", ty.name()),
-                    )
-                    .span(span.len.max(1))
-                    .note("a struct is a run of one cell per scalar field")
-                    .note("a list is a Scratch list; declare it beside the struct"),
-            )),
+            Ty::List(_) | Ty::Map(..) => Ok(1),
             Ty::Menu(_) => Err(Error::new(
                 source
                     .error(
@@ -3217,7 +3520,7 @@ impl<'a> Unit<'a> {
         init: &ast::Initializer,
         source: &Source,
         span: Span,
-    ) -> Result<()> {
+    ) -> Result<Vec<rasm::Stmt>> {
         let ast::Initializer::Fields(_, fields) = init else {
             return Err(Error::new(
                 source
@@ -3231,6 +3534,7 @@ impl<'a> Unit<'a> {
                     .span(span.len.max(1)),
             ));
         };
+        let mut resets = Vec::new();
         for field in &layout.fields {
             let Some((_, value)) = fields.iter().find(|(name, _)| name.name == field.name) else {
                 return Err(Error::new(
@@ -3243,7 +3547,7 @@ impl<'a> Unit<'a> {
                         .note("every field of a struct starts with a value"),
                 ));
             };
-            self.init_field(base + field.offset, field, value, source, span)?;
+            self.init_field(base + field.offset, field, value, source, span, &mut resets)?;
         }
         for (name, _) in fields {
             if layout.field(&name.name).is_none() {
@@ -3257,7 +3561,7 @@ impl<'a> Unit<'a> {
                 ));
             }
         }
-        Ok(())
+        Ok(resets)
     }
 
     fn init_field(
@@ -3267,7 +3571,14 @@ impl<'a> Unit<'a> {
         value: &Expr,
         source: &Source,
         span: Span,
+        resets: &mut Vec<rasm::Stmt>,
     ) -> Result<()> {
+        if is_container_ty(field.ty) {
+            let (handle, mut nested) = static_nested_expr(value, field.ty, source, self.memory)?;
+            resets.append(&mut nested);
+            self.set_cell_init(cell, rasm::Literal::Number(handle.to_string()));
+            return Ok(());
+        }
         let Ty::Struct(id) = field.ty else {
             let Some(literal) = literal_of(value) else {
                 return Err(Error::new(
@@ -3317,7 +3628,7 @@ impl<'a> Unit<'a> {
                         .span(value.span().len.max(1)),
                 ));
             };
-            self.init_field(cell + sub.offset, sub, sub_value, source, span)?;
+            self.init_field(cell + sub.offset, sub, sub_value, source, span, resets)?;
         }
         Ok(())
     }
@@ -3355,13 +3666,20 @@ impl<'a> Unit<'a> {
                 out.extend(writes);
                 continue;
             }
-            let value = self.expr(value, source, params)?;
-            expect(
-                &value,
-                field.ty,
-                &format!("the `{}` field", field.name),
-                source,
-            )?;
+            let mark = self.pre.len();
+            let value = if field.ty.is_list() || matches!(field.ty, Ty::Map(..)) {
+                self.lower_container_value(value, field.ty, source, params)?
+            } else {
+                let value = self.expr(value, source, params)?;
+                expect(
+                    &value,
+                    field.ty,
+                    &format!("the `{}` field", field.name),
+                    source,
+                )?;
+                value
+            };
+            out.extend(self.pre.drain(mark..));
             out.push(Addr::cell(base + field.offset, arena).write(value.expr));
         }
         for (name, _) in fields {
@@ -3447,7 +3765,7 @@ impl<'a> Unit<'a> {
                             .span(value.span().len.max(1)),
                     ));
                 }
-                Ok(self.copy_cells(addr.index(), base, layout.size))
+                self.clone_struct_into(addr.index(), &layout, base, source, value.span())
             }
             Expr::Name(_) | Expr::Field { .. } => {
                 if let Some(local) = self.place_root_local(value) {
@@ -3540,6 +3858,38 @@ impl<'a> Unit<'a> {
         }
     }
 
+    /// Deep-copy a struct frame, cloning every container field.
+    fn clone_struct_into(
+        &mut self,
+        from: usize,
+        layout: &StructInfo,
+        to: usize,
+        source: &Rc<Source>,
+        span: Span,
+    ) -> Result<Vec<rasm::Stmt>> {
+        let mut out = Vec::new();
+        for field in &layout.fields {
+            let src_cell = from + field.offset;
+            let dst_cell = to + field.offset;
+            match field.ty {
+                Ty::Struct(id) => {
+                    let sub = self.struct_of(id, source, span)?;
+                    out.extend(self.clone_struct_into(src_cell, &sub, dst_cell, source, span)?);
+                }
+                ty if ty.is_list() => {
+                    let src = Container::Dynamic {
+                        handle: cell_read(src_cell),
+                        space: Space::Heap,
+                    };
+                    let cloned = self.clone_container(&src, ty, span, source)?;
+                    out.push(cell_write(dst_cell, cloned.expr));
+                }
+                _ => out.extend(self.copy_cells(src_cell, dst_cell, 1)),
+            }
+        }
+        Ok(out)
+    }
+
     /// The cell of a direct block-local name, if that is what `expr` is.
     ///
     /// A field path is never moved out of: copying one field leaves the
@@ -3618,16 +3968,20 @@ impl<'a> Unit<'a> {
         let mut slots = Vec::with_capacity(info.params.len());
         for param in &info.params {
             if param.is_frame() {
-                let Ty::Struct(id) = param.ty else {
-                    unreachable!("is_frame means a struct type");
+                let size = match param.ty {
+                    Ty::Struct(id) => {
+                        let layout = self.struct_of(id, &info.source, info.defined_at)?;
+                        layout.size
+                    }
+                    Ty::List(_) | Ty::Map(_, _) => 1,
+                    _ => unreachable!("is_frame means a struct, list or map type"),
                 };
-                let layout = self.struct_of(id, &info.source, info.defined_at)?;
                 slots.push(ParamSlot {
                     param: param.clone(),
                     offset: Some(offset),
-                    size: layout.size,
+                    size,
                 });
-                offset += layout.size;
+                offset += size;
             } else {
                 slots.push(ParamSlot {
                     param: param.clone(),
@@ -4066,6 +4420,20 @@ impl<'a> Unit<'a> {
                     self.moved.remove(&base);
                     return Ok(writes);
                 }
+                let container_ty = match decl.ty {
+                    Some(ty) if ty.is_list() => Some(ty),
+                    None => self.infer_container_ty(&decl.value),
+                    _ => None,
+                };
+                if let Some(want) = container_ty {
+                    let value = self.lower_container_value(&decl.value, want, source, params)?;
+                    if let Some(cell) = self.block_local_cell(&decl.value) {
+                        self.moved.insert(cell);
+                    }
+                    let addr = Addr::cell(self.alloc_body_cell(), self.body_arena());
+                    self.bind(&decl.name.name, addr.clone(), want);
+                    return Ok(vec![self.init_cell(&addr, value.expr)]);
+                }
                 let value = self.expr(&decl.value, source, params)?;
                 let ty = match decl.ty {
                     Some(want) => {
@@ -4094,6 +4462,18 @@ impl<'a> Unit<'a> {
                 Ok(vec![self.init_cell(&addr, value.expr)])
             }
             Stmt::Assign(assign) => {
+                let target_ty = self.lvalue_ty(&assign.target);
+                if let Some(want) = target_ty {
+                    if want.is_list() || matches!(want, Ty::Map(..)) {
+                        return self.assign_container(
+                            &assign.target,
+                            want,
+                            &assign.value,
+                            source,
+                            params,
+                        );
+                    }
+                }
                 let value = self.expr(&assign.value, source, params)?;
                 self.assign_place(&assign.target, value, source, params)
             }
@@ -4148,6 +4528,36 @@ impl<'a> Unit<'a> {
                         self.struct_into(expr, Ty::Struct(id), context.cell, source, params)?;
                     writes.push(mk_stmt("control_stop", vec![mk_str("this script")]));
                     return Ok(writes);
+                }
+                if want.is_list() || matches!(want, Ty::Map(..)) {
+                    let (container, ty) = self.container_value(expr, source, params)?;
+                    expect(
+                        &Typed {
+                            expr: mk_num("0"),
+                            ty,
+                            span: expr.span(),
+                        },
+                        want,
+                        "the returned value",
+                        source,
+                    )?;
+                    let handle = match container {
+                        Container::Dynamic { handle, .. } => handle,
+                        Container::Vms { handle, .. } => mk_num(handle.to_string()),
+                        Container::Scratch(_) => {
+                            return Err(Error::new(
+                                source.error(expr.span().pos, "a Scratch list cannot be returned"),
+                            ));
+                        }
+                    };
+                    if let Some(cell) = self.block_local_cell(expr) {
+                        self.moved.insert(cell);
+                    }
+                    let hoisted = std::mem::take(&mut self.pre);
+                    let mut out = hoisted;
+                    out.push(cell_write(context.cell, handle));
+                    out.push(mk_stmt("control_stop", vec![mk_str("this script")]));
+                    return Ok(out);
                 }
                 let value = self.expr(expr, source, params)?;
                 expect(&value, want, "the returned value", source)?;
@@ -4579,21 +4989,44 @@ impl<'a> Unit<'a> {
         let mut setup: Vec<rasm::Stmt> = Vec::new();
         let mut operands: Vec<rasm::Expr> = Vec::new();
         let mut copy_back: Vec<(usize, usize, usize)> = Vec::new();
+        let mut copy_back_containers: Vec<(rasm::Expr, Container, Ty)> = Vec::new();
         for (index, (slot, arg)) in slots.iter().zip(call_args).enumerate() {
             if let Some(offset) = slot.offset {
                 let target = frame_base + offset;
                 let mark = self.pre.len();
                 let writes = if slot.param.mode == ast::ParamMode::Value {
-                    self.struct_into(arg, slot.param.ty, target, source, params)?
+                    if matches!(slot.param.ty, Ty::Struct(_)) {
+                        self.struct_into(arg, slot.param.ty, target, source, params)?
+                    } else {
+                        let (handle, _) =
+                            self.container_arg(arg, slot.param.ty, source, params, true)?;
+                        vec![cell_write(target, handle)]
+                    }
                 } else {
-                    self.borrow_into(arg, slot.param.ty, target, source)?
+                    if matches!(slot.param.ty, Ty::Struct(_)) {
+                        self.borrow_into(arg, slot.param.ty, target, source)?
+                    } else {
+                        let (handle, fixed) =
+                            self.container_arg(arg, slot.param.ty, source, params, false)?;
+                        if slot.param.mode != ast::ParamMode::Shared {
+                            if let Some(container) = fixed {
+                                copy_back_containers.push((
+                                    handle.clone(),
+                                    container,
+                                    slot.param.ty,
+                                ));
+                            }
+                        }
+                        vec![cell_write(target, handle)]
+                    }
                 };
                 let late = self.pre.split_off(mark);
                 setup.extend(late);
                 setup.extend(writes);
                 if slot.param.mode == ast::ParamMode::Mutable {
-                    let (addr, _) = self.place(arg, source)?;
-                    copy_back.push((target, addr.index(), slot.size));
+                    if let Ok((addr, _)) = self.place(arg, source) {
+                        copy_back.push((target, addr.index(), slot.size));
+                    }
                 }
             } else {
                 let mark = self.pre.len();
@@ -4622,7 +5055,108 @@ impl<'a> Unit<'a> {
         for (from, to, count) in copy_back {
             setup.extend(self.copy_cells(from, to, count));
         }
+        for (handle, original, ty) in copy_back_containers {
+            self.container_copy_back(&handle, &original, ty, &mut setup);
+        }
         Ok(setup)
+    }
+
+    /// An argument handle for a list or map parameter, materializing a static
+    /// arena container into a heap copy because helpers address heap cells.
+    /// Returns the arena container when a mutable copy-back is needed.
+    fn container_arg(
+        &mut self,
+        arg: &Expr,
+        want: Ty,
+        source: &Rc<Source>,
+        params: &[ParamInfo],
+        consume: bool,
+    ) -> Result<(rasm::Expr, Option<Container>)> {
+        let (container, ty) = self.container_value(arg, source, params)?;
+        if ty != want {
+            return Err(Error::new(
+                source
+                    .error(
+                        arg.span().pos,
+                        format!("expected `{}`, found `{}`", want.name(), ty.name()),
+                    )
+                    .span(arg.span().len.max(1)),
+            ));
+        }
+        if consume {
+            if let Some(cell) = self.block_local_cell(arg) {
+                self.moved.insert(cell);
+            }
+        }
+        match container {
+            Container::Dynamic { handle, .. } => Ok((handle, None)),
+            Container::Vms {
+                handle,
+                space: Space::Heap,
+            } => Ok((mk_num(handle.to_string()), None)),
+            Container::Vms {
+                handle,
+                space: Space::Fixed,
+            } => {
+                let original = Container::Vms {
+                    handle,
+                    space: Space::Fixed,
+                };
+                let fresh = self.fresh_container();
+                let copy = Container::Dynamic {
+                    handle: fresh.clone(),
+                    space: Space::Heap,
+                };
+                let (length, length_init) = self.temp_cell(original.length());
+                let (cursor, cursor_init) = self.temp_cell(mk_num("1"));
+                let body = vec![
+                    self.container_push(&copy, original.read(cursor.read())),
+                    cursor.write(mk_call("operator_add", vec![cursor.read(), mk_num("1")])),
+                ];
+                let done = mk_call(
+                    "operator_not",
+                    vec![mk_call("operator_gt", vec![cursor.read(), length.read()])],
+                );
+                self.pre.push(length_init);
+                self.pre.push(cursor_init);
+                self.pre
+                    .push(mk_block("control_repeat_until", vec![done], body));
+                Ok((fresh, Some(original)))
+            }
+            Container::Scratch(name) => Err(Error::new(source.error(
+                arg.span().pos,
+                format!("`{name}` is a Scratch list and cannot be passed as a container"),
+            ))),
+        }
+    }
+
+    /// Copy a mutable heap container back into a static arena container.
+    fn container_copy_back(
+        &mut self,
+        handle: &rasm::Expr,
+        original: &Container,
+        ty: Ty,
+        out: &mut Vec<rasm::Stmt>,
+    ) {
+        let _ = ty;
+        let source = Container::Dynamic {
+            handle: handle.clone(),
+            space: Space::Heap,
+        };
+        out.push(self.container_clear(original));
+        let (length, length_init) = self.temp_cell(source.length());
+        let (cursor, cursor_init) = self.temp_cell(mk_num("1"));
+        let body = vec![
+            self.container_push(original, source.read(cursor.read())),
+            cursor.write(mk_call("operator_add", vec![cursor.read(), mk_num("1")])),
+        ];
+        let done = mk_call(
+            "operator_not",
+            vec![mk_call("operator_gt", vec![cursor.read(), length.read()])],
+        );
+        out.push(length_init);
+        out.push(cursor_init);
+        out.push(mk_block("control_repeat_until", vec![done], body));
     }
 
     /// Copy a borrowed argument into the callee frame without moving it.
@@ -4698,7 +5232,10 @@ impl<'a> Unit<'a> {
                             .note("pass a variable or one of its fields"),
                     ));
                 };
-                if self.place_root_local(arg).is_none() {
+                if self.place_root_local(arg).is_none()
+                    && self.globals.var(&root_name).is_none()
+                    && !self.locals.iter().any(|var| var.name == root_name)
+                {
                     return Err(Error::new(
                         source
                             .error(
@@ -4864,31 +5401,24 @@ impl<'a> Unit<'a> {
             Expr::Name(path) => self.name(path, source, params),
             Expr::Call(call) => self.call_expr(call, source, params),
             Expr::Index { list, index, span } => {
-                let Expr::Name(path) = list.as_ref() else {
+                let (container, base) = self.container_value(list, source, params)?;
+                let Ty::List(element) = base else {
                     return Err(Error::new(
                         source
-                            .error(span.pos, "only a declared list can be indexed")
-                            .span(span.len),
-                    ));
-                };
-                let name = path.last().name.clone();
-                let ty = self.declared_ty(&name);
-                if matches!(ty, Some(Ty::Map(..))) {
-                    return Err(Error::new(
-                        source
-                            .error(span.pos, format!("`{name}` is a map"))
+                            .error(span.pos, format!("`{}` is a map", describe_expr(list)))
                             .span(span.len.max(1))
                             .note("a map is read with `name.get(key)`"),
                     ));
-                }
-                let element = self.list_element(&name, source, path.span)?;
+                };
                 let index = self.expr(index, source, params)?;
                 expect(&index, Ty::Num, "a list index", source)?;
-                let container = self.container_of(&name, source, path.span)?;
                 let index = self.scratch_index(index.expr);
+                if !element.is_value() {
+                    return Err(no_value_for(source, *span, &describe_expr(list), *element));
+                }
                 Ok(Typed {
-                    expr: read_bool(element, container.read(index)),
-                    ty: element,
+                    expr: read_bool(*element, container.read(index)),
+                    ty: *element,
                     span: *span,
                 })
             }
@@ -4921,6 +5451,17 @@ impl<'a> Unit<'a> {
                     .span(span.len.max(1))
                     .note("build it in a `let` declaration: `let p: Point = Point { … };`"),
             )),
+            Expr::List { .. } | Expr::Map { .. } => {
+                let Some(ty) = self.infer_container_ty(expr) else {
+                    return Err(Error::new(
+                        source
+                            .error(expr.span().pos, "a list literal needs a known element type")
+                            .span(expr.span().len.max(1))
+                            .note("write a type, such as `let xs: list<num> = [];`"),
+                    ));
+                };
+                self.lower_container_value(expr, ty, source, params)
+            }
             Expr::Unary { op, operand, span } => {
                 let operand = self.expr(operand, source, params)?;
                 match op {
@@ -5263,7 +5804,7 @@ impl<'a> Unit<'a> {
                     Error::new(source.error(call.span.pos, "this block needs a list"))
                 })?;
                 let name = self.path_name(list, "a list", source)?;
-                Ty::from(self.list_element(&name, source, list.span())?)
+                self.list_element(&name, source, list.span())?
             }
         };
         Ok(Typed {
@@ -6126,10 +6667,9 @@ impl<'a> Unit<'a> {
 
     /// The declared type of a target-level name, list or scalar.
     fn declared_ty(&self, name: &str) -> Option<Ty> {
-        self.locals
-            .iter()
-            .find(|v| v.name == name)
-            .map(|v| v.ty)
+        self.lookup_scope(name)
+            .map(|binding| binding.ty)
+            .or_else(|| self.locals.iter().find(|v| v.name == name).map(|v| v.ty))
             .or_else(|| self.globals.var(name).map(|v| v.ty))
     }
 
@@ -6264,12 +6804,29 @@ impl<'a> Unit<'a> {
             Container::Vms { handle, space } => {
                 out.push(self.helper_stmt(Helper::Ensure, *handle, *space, vec![slot.clone()]));
             }
+            Container::Dynamic { handle, space } => {
+                out.push(self.helper_stmt_handle(
+                    Helper::Ensure,
+                    handle.clone(),
+                    *space,
+                    vec![slot.clone()],
+                ));
+            }
         }
         Ok((slot, out))
     }
 
     /// Where a `list` or a `map` keeps its storage.
     fn container_of(&self, name: &str, source: &Source, span: Span) -> Result<Container> {
+        if let Some(binding) = self.lookup_scope(name) {
+            if !binding.ty.is_list() {
+                return Err(list_where_scalar(source, span, name));
+            }
+            return Ok(Container::Dynamic {
+                handle: binding.addr.read(),
+                space: Space::Heap,
+            });
+        }
         let var = self
             .locals
             .iter()
@@ -6308,6 +6865,9 @@ impl<'a> Unit<'a> {
             }
             Container::Vms { handle, space } => {
                 self.helper_value(Helper::Index, *handle, *space, vec![value])
+            }
+            Container::Dynamic { handle, space } => {
+                self.helper_value_handle(Helper::Index, handle.clone(), *space, vec![value])
             }
         }
     }
@@ -6348,6 +6908,15 @@ impl<'a> Unit<'a> {
                 let letters = if element == Ty::Str { "1" } else { "0" };
                 self.helper_value(Helper::Text, *handle, *space, vec![mk_num(letters)])
             }
+            Container::Dynamic { handle, space } => {
+                let letters = if element == Ty::Str { "1" } else { "0" };
+                self.helper_value_handle(
+                    Helper::Text,
+                    handle.clone(),
+                    *space,
+                    vec![mk_num(letters)],
+                )
+            }
         }
     }
 
@@ -6359,6 +6928,9 @@ impl<'a> Unit<'a> {
             }
             Container::Vms { handle, space } => {
                 self.helper_stmt(Helper::Push, *handle, *space, vec![value])
+            }
+            Container::Dynamic { handle, space } => {
+                self.helper_stmt_handle(Helper::Push, handle.clone(), *space, vec![value])
             }
         }
     }
@@ -6377,6 +6949,9 @@ impl<'a> Unit<'a> {
             Container::Vms { handle, space } => {
                 self.helper_stmt(Helper::Insert, *handle, *space, vec![at, value])
             }
+            Container::Dynamic { handle, space } => {
+                self.helper_stmt_handle(Helper::Insert, handle.clone(), *space, vec![at, value])
+            }
         }
     }
 
@@ -6388,6 +6963,9 @@ impl<'a> Unit<'a> {
             }
             Container::Vms { handle, space } => {
                 self.helper_stmt(Helper::Remove, *handle, *space, vec![at])
+            }
+            Container::Dynamic { handle, space } => {
+                self.helper_stmt_handle(Helper::Remove, handle.clone(), *space, vec![at])
             }
         }
     }
@@ -6405,14 +6983,28 @@ impl<'a> Unit<'a> {
             Container::Vms { handle, space } => {
                 self.helper_stmt(Helper::Pop, *handle, *space, Vec::new())
             }
+            Container::Dynamic { handle, space } => {
+                self.helper_stmt_handle(Helper::Pop, handle.clone(), *space, Vec::new())
+            }
         }
     }
 
     /// Forget every item, keeping the run for the next one.
-    fn container_clear(&self, container: &Container) -> rasm::Stmt {
+    fn container_clear(&mut self, container: &Container) -> rasm::Stmt {
         match container {
             Container::Scratch(name) => arena_clear(name),
             Container::Vms { handle, space } => write_cell(*handle + H_LEN, *space, mk_num("0")),
+            Container::Dynamic { handle, space } => {
+                self.need_helper(Helper::Ensure, *space);
+                mk_stmt(
+                    "data_replaceitemoflist",
+                    vec![
+                        dynamic_header(handle, *space, H_LEN),
+                        mk_str(space.list()),
+                        mk_num("0"),
+                    ],
+                )
+            }
         }
     }
 
@@ -6434,6 +7026,23 @@ impl<'a> Unit<'a> {
         let mut all = args;
         all.push(mk_num(out.to_string()));
         let call = self.helper_stmt(kind, handle, space, all);
+        let (temp, init) = self.temp_cell(read_cell(out, space));
+        self.pre.push(call);
+        self.pre.push(init);
+        temp.read()
+    }
+
+    fn helper_value_handle(
+        &mut self,
+        kind: Helper,
+        handle: rasm::Expr,
+        space: Space,
+        args: Vec<rasm::Expr>,
+    ) -> rasm::Expr {
+        let out = self.out_cell(space);
+        let mut all = args;
+        all.push(mk_num(out.to_string()));
+        let call = self.helper_stmt_handle(kind, handle, space, all);
         let (temp, init) = self.temp_cell(read_cell(out, space));
         self.pre.push(call);
         self.pre.push(init);
@@ -6476,7 +7085,7 @@ impl<'a> Unit<'a> {
         match target.path.as_slice() {
             [] => {
                 if let Some(binding) = self.lookup_scope(&name) {
-                    if !binding.ty.is_value() {
+                    if !binding.ty.is_value() && !binding.ty.is_list() {
                         return Err(no_value_for(source, target.span, &name, binding.ty));
                     }
                     expect(&value, binding.ty, &format!("`{name}`"), source)?;
@@ -6496,18 +7105,181 @@ impl<'a> Unit<'a> {
                 )
                 .write(value.expr)])
             }
-            [ast::Accessor::Index(index)] => {
-                let element = self.list_element(&name, source, target.name.span)?;
-                expect(&value, element, &format!("`{name}`"), source)?;
-                let container = self.container_of(&name, source, target.name.span)?;
+            path if matches!(path.last(), Some(ast::Accessor::Index(_))) => {
+                let ast::Accessor::Index(index) = path.last().unwrap() else {
+                    unreachable!();
+                };
+                let prefix = lvalue_prefix(&name, &path[..path.len() - 1], target.span);
+                let (container, ty) = self.container_value(&prefix, source, params)?;
+                let Ty::List(element) = ty else {
+                    return Err(Error::new(
+                        source.error(target.name.span.pos, format!("`{name}` is a map")),
+                    ));
+                };
+                expect(&value, *element, &format!("`{name}`"), source)?;
                 let (slot, mut out) = self.list_item_write(&container, index, source, params)?;
                 out.push(container.write(slot, value.expr));
                 Ok(out)
+            }
+            path if path
+                .iter()
+                .any(|accessor| matches!(accessor, ast::Accessor::Index(_))) =>
+            {
+                Err(Error::new(
+                    source
+                        .error(
+                            target.span.pos,
+                            format!("`{name}` has a field after an indexed item, which cannot be written"),
+                        )
+                        .span(target.span.len.max(1))
+                        .note("store the item in a local first, or write a plain list item"),
+                ))
             }
             _ => {
                 let (addr, ty) = self.lvalue_place(target, source)?;
                 expect(&value, ty, &format!("`{name}`"), source)?;
                 Ok(vec![addr.write(value.expr)])
+            }
+        }
+    }
+
+    /// The declared type of an assignment target, read without lowering.
+    fn lvalue_ty(&self, target: &ast::LValue) -> Option<Ty> {
+        let name = &target.name.name;
+        let mut ty = self
+            .lookup_scope(name)
+            .map(|local| local.ty)
+            .or_else(|| self.locals.iter().find(|v| &v.name == name).map(|v| v.ty))
+            .or_else(|| self.globals.var(name).map(|v| v.ty))?;
+        for accessor in &target.path {
+            ty = match accessor {
+                ast::Accessor::Index(_) => {
+                    let Ty::List(element) = ty else {
+                        return None;
+                    };
+                    *element
+                }
+                ast::Accessor::Field(field) => {
+                    let Ty::Struct(id) = ty else {
+                        return None;
+                    };
+                    let layout = self.structs.get(&id)?;
+                    layout.field(&field.name)?.ty
+                }
+            };
+        }
+        Some(ty)
+    }
+
+    /// Assign a list or map value to a whole container place.
+    fn assign_container(
+        &mut self,
+        target: &ast::LValue,
+        want: Ty,
+        rhs: &Expr,
+        source: &Rc<Source>,
+        params: &[ParamInfo],
+    ) -> Result<Vec<rasm::Stmt>> {
+        let name = target.name.name.clone();
+        self.reject_unsubstituted(&name, target.name.span, source)?;
+        self.reject_shared_write(&name, target.name.span, source)?;
+        self.reject_iterated_write(&name, target.name.span, source)?;
+        let (container, ty) = self.container_value(rhs, source, params)?;
+        expect(
+            &Typed {
+                expr: mk_num("0"),
+                ty,
+                span: rhs.span(),
+            },
+            want,
+            &format!("`{name}`"),
+            source,
+        )?;
+        let handle = match container {
+            Container::Dynamic { handle, .. } => handle,
+            Container::Vms {
+                handle,
+                space: Space::Heap,
+            } => mk_num(handle.to_string()),
+            Container::Vms {
+                space: Space::Fixed,
+                ..
+            }
+            | Container::Scratch(_) => {
+                return Err(Error::new(
+                    source
+                        .error(
+                            rhs.span().pos,
+                            "this fixed list or map cannot be assigned as a value",
+                        )
+                        .span(rhs.span().len.max(1)),
+                ));
+            }
+        };
+        if let Some(cell) = self.block_local_cell(rhs) {
+            self.moved.insert(cell);
+        }
+        let mut out = std::mem::take(&mut self.pre);
+        match target.path.as_slice() {
+            [] => {
+                if let Some(binding) = self.lookup_scope(&name) {
+                    out.push(binding.addr.write(handle));
+                    Ok(out)
+                } else if self.globals.var(&name).is_some() {
+                    Err(Error::new(
+                        source
+                            .error(
+                                target.span.pos,
+                                format!("`{name}` is a project-wide container and cannot be reassigned"),
+                            )
+                            .span(target.span.len.max(1))
+                            .note("build a block-local `let` copy with `.clone()` and assign that instead"),
+                    ))
+                } else {
+                    Err(self.unknown_name(&name, target.name.span, source))
+                }
+            }
+            path if matches!(path.last(), Some(ast::Accessor::Index(_))) => {
+                let ast::Accessor::Index(index) = path.last().unwrap() else {
+                    unreachable!();
+                };
+                let prefix = lvalue_prefix(&name, &path[..path.len() - 1], target.span);
+                let (parent, parent_ty) = self.container_value(&prefix, source, params)?;
+                let Ty::List(element) = parent_ty else {
+                    return Err(Error::new(
+                        source.error(target.span.pos, format!("`{name}` is a map")),
+                    ));
+                };
+                expect(
+                    &Typed {
+                        expr: mk_num("0"),
+                        ty: *element,
+                        span: target.span,
+                    },
+                    want,
+                    &format!("`{name}`"),
+                    source,
+                )?;
+                let (slot, mut writes) = self.list_item_write(&parent, index, source, params)?;
+                writes.push(parent.write(slot, handle));
+                out.extend(writes);
+                Ok(out)
+            }
+            _ => {
+                let expr = lvalue_expr(&name, &target.path, target.span);
+                let (addr, ty) = self.place(&expr, source)?;
+                expect(
+                    &Typed {
+                        expr: mk_num("0"),
+                        ty,
+                        span: target.span,
+                    },
+                    want,
+                    &format!("`{name}`"),
+                    source,
+                )?;
+                out.push(addr.write(handle));
+                Ok(out)
             }
         }
     }
@@ -6527,15 +7299,23 @@ impl<'a> Unit<'a> {
         self.reject_iterated_write(&name, target.name.span, source)?;
         match target.path.as_slice() {
             [ast::Accessor::Index(index)] => {
-                let element = self.list_element(&name, source, target.name.span)?;
+                let (container, ty) = self.container_value(
+                    &Expr::Name(ast::Path::single(target.name.clone())),
+                    source,
+                    params,
+                )?;
+                let Ty::List(element) = ty else {
+                    return Err(Error::new(
+                        source.error(target.name.span.pos, format!("`{name}` is a map")),
+                    ));
+                };
                 // `+=` only means something for a number.
                 let placeholder = Typed {
                     expr: mk_num("0"),
-                    ty: element,
+                    ty: *element,
                     span: target.span,
                 };
                 expect(&placeholder, Ty::Num, &format!("`{name}`"), source)?;
-                let container = self.container_of(&name, source, target.name.span)?;
                 let (slot, mut out) = self.list_item_write(&container, index, source, params)?;
                 let read = container.read(slot.clone());
                 out.push(container.write(slot, mk_call(opcode, vec![read, rhs])));
@@ -6865,42 +7645,428 @@ impl<'a> Unit<'a> {
 
     /// The declared list or map a method receiver names, and where it lives.
     fn receiver(&mut self, expr: &Expr, source: &Rc<Source>) -> Result<(String, Container, Ty)> {
-        let Expr::Name(path) = expr else {
-            return Err(Error::new(
+        let (container, ty) = self.container_value(expr, source, &[])?;
+        let name = match expr {
+            Expr::Name(path) if path.is_single() => path.last().name.clone(),
+            _ => describe_expr(expr),
+        };
+        Ok((name, container, ty))
+    }
+
+    /// Lower a value whose expected type may itself be a container.
+    fn element_value(
+        &mut self,
+        expr: &Expr,
+        want: Ty,
+        what: &str,
+        source: &Rc<Source>,
+        params: &[ParamInfo],
+    ) -> Result<rasm::Expr> {
+        if want.is_list() || matches!(want, Ty::Map(..)) {
+            let lowered = self.lower_container_value(expr, want, source, params)?;
+            expect(&lowered, want, what, source)?;
+            let handle = lowered.expr;
+            if let Some(cell) = self.block_local_cell(expr) {
+                self.moved.insert(cell);
+            }
+            return Ok(handle);
+        }
+        let value = self.expr(expr, source, params)?;
+        expect(&value, want, what, source)?;
+        Ok(value.expr)
+    }
+
+    /// The container a place-like expression names, as a computed handle.
+    fn container_value(
+        &mut self,
+        expr: &Expr,
+        source: &Rc<Source>,
+        params: &[ParamInfo],
+    ) -> Result<(Container, Ty)> {
+        match expr {
+            Expr::Name(path) if path.is_single() => {
+                let name = path.last().name.clone();
+                self.reject_unsubstituted(&name, path.span, source)?;
+                if let Some(binding) = self.lookup_scope(&name) {
+                    if !binding.ty.is_list() {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    path.span.pos,
+                                    format!(
+                                        "`{name}` is `{}`, and methods are for lists and maps",
+                                        binding.ty.name()
+                                    ),
+                                )
+                                .span(path.span.len),
+                        ));
+                    }
+                    let Addr::Cell { cell, .. } = binding.addr;
+                    if self.moved.contains(&cell) {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    path.span.pos,
+                                    format!("`{name}` is used after it was moved"),
+                                )
+                                .span(path.span.len.max(1)),
+                        ));
+                    }
+                    return Ok((
+                        Container::Dynamic {
+                            handle: binding.addr.read(),
+                            space: Space::Heap,
+                        },
+                        binding.ty,
+                    ));
+                }
+                let var = self
+                    .locals
+                    .iter()
+                    .find(|v| v.name == name)
+                    .or_else(|| self.globals.var(&name));
+                let Some(var) = var else {
+                    return Err(self.unknown_name(&name, path.span, source));
+                };
+                if !var.is_list {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                path.span.pos,
+                                format!(
+                                    "`{name}` is `{}`, and methods are for lists and maps",
+                                    var.ty.name()
+                                ),
+                            )
+                            .span(path.span.len),
+                    ));
+                }
+                if var.storage.is_scratch() {
+                    return Ok((Container::Scratch(name), var.ty));
+                }
+                Ok((
+                    Container::Vms {
+                        handle: var.cell,
+                        space: if var.dynamic {
+                            Space::Heap
+                        } else {
+                            Space::Fixed
+                        },
+                    },
+                    var.ty,
+                ))
+            }
+            Expr::Field { .. } => {
+                let (addr, ty) = self.place(expr, source)?;
+                if !ty.is_list() {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                expr.span().pos,
+                                format!(
+                                    "`{}` is `{}`, which is not a list or map",
+                                    describe_expr(expr),
+                                    ty.name()
+                                ),
+                            )
+                            .span(expr.span().len.max(1)),
+                    ));
+                }
+                Ok((
+                    Container::Dynamic {
+                        handle: addr.read(),
+                        space: Space::Heap,
+                    },
+                    ty,
+                ))
+            }
+            Expr::Index { list, index, span } => {
+                let (container, base) = self.container_value(list, source, params)?;
+                let Ty::List(element) = base else {
+                    return Err(Error::new(
+                        source
+                            .error(span.pos, format!("`{}` is a map", describe_expr(list)))
+                            .span(span.len.max(1))
+                            .note("a map is read with `name.get(key)`"),
+                    ));
+                };
+                if !element.is_list() {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                span.pos,
+                                format!(
+                                    "an item of `{}` is `{}`, not a list or map",
+                                    describe_expr(list),
+                                    element.name()
+                                ),
+                            )
+                            .span(span.len.max(1)),
+                    ));
+                }
+                let lowered = self.expr(index, source, params)?;
+                expect(&lowered, Ty::Num, "a list index", source)?;
+                let position = self.scratch_index(lowered.expr);
+                Ok((
+                    Container::Dynamic {
+                        handle: container.read(position),
+                        space: Space::Heap,
+                    },
+                    *element,
+                ))
+            }
+            Expr::Method {
+                receiver,
+                name,
+                args,
+                span,
+            } => {
+                let value = self.method_expr(expr, receiver, name, args, source, params)?;
+                if !value.ty.is_list() {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                span.pos,
+                                format!(
+                                    "`{}` is `{}`, not a list or map",
+                                    describe_expr(expr),
+                                    value.ty.name()
+                                ),
+                            )
+                            .span(span.len.max(1)),
+                    ));
+                }
+                Ok((
+                    Container::Dynamic {
+                        handle: value.expr,
+                        space: Space::Heap,
+                    },
+                    value.ty,
+                ))
+            }
+            Expr::Call(_) => {
+                let value = self.expr(expr, source, params)?;
+                if !value.ty.is_list() {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                expr.span().pos,
+                                format!(
+                                    "`{}` is `{}`, not a list or map",
+                                    describe_expr(expr),
+                                    value.ty.name()
+                                ),
+                            )
+                            .span(expr.span().len.max(1)),
+                    ));
+                }
+                Ok((
+                    Container::Dynamic {
+                        handle: value.expr,
+                        space: Space::Heap,
+                    },
+                    value.ty,
+                ))
+            }
+            Expr::List { .. } | Expr::Map { .. } => {
+                let Some(ty) = self.infer_container_ty(expr) else {
+                    return Err(Error::new(
+                        source
+                            .error(expr.span().pos, "a list literal needs a known element type")
+                            .span(expr.span().len.max(1))
+                            .note("write a type, such as `let xs: list<num> = [];`"),
+                    ));
+                };
+                let value = self.lower_container_value(expr, ty, source, params)?;
+                Ok((
+                    Container::Dynamic {
+                        handle: value.expr,
+                        space: Space::Heap,
+                    },
+                    ty,
+                ))
+            }
+            _ => Err(Error::new(
                 source
                     .error(
                         expr.span().pos,
-                        "a method is called on a declared list or map",
+                        format!("`{}` is not a list or map", describe_expr(expr)),
                     )
                     .span(expr.span().len.max(1)),
-            ));
-        };
-        if !path.is_single() {
-            return Err(Error::new(source.error(
-                path.span.pos,
-                format!("`{}` is not a value", path.display()),
-            )));
+            )),
         }
-        let name = path.last().name.clone();
-        self.reject_unsubstituted(&name, path.span, source)?;
-        let ty = self
-            .declared_ty(&name)
-            .ok_or_else(|| self.unknown_name(&name, path.span, source))?;
-        if !ty.is_list() {
-            return Err(Error::new(
-                source
-                    .error(
-                        path.span.pos,
-                        format!(
-                            "`{name}` is `{}`, and methods are for lists and maps",
-                            ty.name()
-                        ),
-                    )
-                    .span(path.span.len),
-            ));
+    }
+
+    /// Infer the type of a list literal from its items.
+    fn infer_container_ty(&self, expr: &Expr) -> Option<Ty> {
+        match expr {
+            Expr::List { items, .. } => {
+                let first = items.first()?;
+                let element = self.infer_value_ty(first)?;
+                Some(Ty::list(element))
+            }
+            Expr::Map { entries, .. } => {
+                let (key, value) = entries.first()?;
+                Some(Ty::map(
+                    self.infer_value_ty(key)?,
+                    self.infer_value_ty(value)?,
+                ))
+            }
+            _ => None,
         }
-        let container = self.container_of(&name, source, path.span)?;
-        Ok((name, container, ty))
+    }
+
+    fn infer_value_ty(&self, expr: &Expr) -> Option<Ty> {
+        match expr {
+            Expr::Number { .. } => Some(Ty::Num),
+            Expr::Str { .. } => Some(Ty::Str),
+            Expr::Bool { .. } => Some(Ty::Bool),
+            Expr::List { .. } => self.infer_container_ty(expr),
+            Expr::Map { .. } => self.infer_container_ty(expr),
+            Expr::Name(path) if path.is_single() => {
+                let name = &path.last().name;
+                if let Some(binding) = self.lookup_scope(name) {
+                    Some(binding.ty)
+                } else if let Some(constant) = self.consts.get(name) {
+                    Some(match constant.kind {
+                        ast::LiteralKind::Number(_) => Ty::Num,
+                        ast::LiteralKind::Str(_) => Ty::Str,
+                        ast::LiteralKind::Bool(_) => Ty::Bool,
+                    })
+                } else {
+                    self.locals
+                        .iter()
+                        .find(|v| &v.name == name)
+                        .or_else(|| self.globals.var(name))
+                        .map(|var| var.ty)
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// A fresh empty container in the heap.
+    fn fresh_container(&mut self) -> rasm::Expr {
+        self.helper_value(Helper::Alloc, 0, Space::Heap, Vec::new())
+    }
+
+    /// Lower a value whose expected type is a list or map.
+    fn lower_container_value(
+        &mut self,
+        expr: &Expr,
+        want: Ty,
+        source: &Rc<Source>,
+        params: &[ParamInfo],
+    ) -> Result<Typed> {
+        match expr {
+            Expr::List { items, span } => match want {
+                Ty::List(element) => {
+                    let handle = self.fresh_container();
+                    let container = Container::Dynamic {
+                        handle: handle.clone(),
+                        space: Space::Heap,
+                    };
+                    for item in items {
+                        let value =
+                            self.element_value(item, *element, "a list item", source, params)?;
+                        let push = self.container_push(&container, value);
+                        self.pre.push(push);
+                    }
+                    Ok(Typed {
+                        expr: handle,
+                        ty: want,
+                        span: *span,
+                    })
+                }
+                Ty::Map(..) if items.is_empty() => {
+                    let handle = self.fresh_container();
+                    Ok(Typed {
+                        expr: handle,
+                        ty: want,
+                        span: *span,
+                    })
+                }
+                Ty::Map(..) => Err(Error::new(
+                    source
+                        .error(span.pos, "a map starts as `[]`")
+                        .span(span.len.max(1)),
+                )),
+                _ => Err(Error::new(
+                    source
+                        .error(
+                            span.pos,
+                            format!("expected `{}`, found a list literal", want.name()),
+                        )
+                        .span(span.len.max(1)),
+                )),
+            },
+            Expr::Map { entries, span } => {
+                let Ty::Map(key_ty, value_ty) = want else {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                span.pos,
+                                format!("expected `{}`, found a map literal", want.name()),
+                            )
+                            .span(span.len.max(1)),
+                    ));
+                };
+                let handle = self.fresh_container();
+                let container = Container::Dynamic {
+                    handle: handle.clone(),
+                    space: Space::Heap,
+                };
+                for (key, value) in entries {
+                    let key = self.element_value(key, *key_ty, "a map key", source, params)?;
+                    let value =
+                        self.element_value(value, *value_ty, "a map value", source, params)?;
+                    let key_push = self.container_push(&container, key);
+                    self.pre.push(key_push);
+                    let value_push = self.container_push(&container, value);
+                    self.pre.push(value_push);
+                }
+                Ok(Typed {
+                    expr: handle,
+                    ty: want,
+                    span: *span,
+                })
+            }
+            _ => {
+                let (container, ty) = self.container_value(expr, source, params)?;
+                let checked = Typed {
+                    expr: mk_num("0"),
+                    ty,
+                    span: expr.span(),
+                };
+                expect(&checked, want, "a container value", source)?;
+                let handle = match container {
+                    Container::Dynamic { handle, .. } => handle,
+                    Container::Vms {
+                        handle,
+                        space: Space::Heap,
+                    } => mk_num(handle.to_string()),
+                    Container::Scratch(_)
+                    | Container::Vms {
+                        space: Space::Fixed,
+                        ..
+                    } => {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    expr.span().pos,
+                                    "this fixed container cannot be copied into a local binding",
+                                )
+                                .span(expr.span().len.max(1)),
+                        ));
+                    }
+                };
+                Ok(Typed {
+                    expr: handle,
+                    ty: want,
+                    span: expr.span(),
+                })
+            }
+        }
     }
 
     /// `receiver.method(args);` — the VMS methods that are statements.
@@ -6913,6 +8079,11 @@ impl<'a> Unit<'a> {
         let (name, container, ty) = self.receiver(&stmt.receiver, source)?;
         let method = stmt.name.name.as_str();
         if mutating_method(method) {
+            if let Some(root) = root_name(&stmt.receiver) {
+                self.reject_shared_write(root, stmt.name.span, source)?;
+                self.reject_iterated_write(root, stmt.name.span, source)?;
+            }
+            self.reject_shared_write(&name, stmt.name.span, source)?;
             self.reject_iterated_write(&name, stmt.name.span, source)?;
         }
         let arg = |at: usize, this: &mut Self| -> Result<Typed> {
@@ -6926,17 +8097,27 @@ impl<'a> Unit<'a> {
         }
         match (ty, method) {
             (Ty::List(element), "push") if stmt.args.len() == 1 => {
-                let value = arg(0, self)?;
-                expect(&value, *element, "the pushed value", source)?;
-                Ok(vec![self.container_push(&container, value.expr)])
+                let value = self.element_value(
+                    &stmt.args[0],
+                    *element,
+                    "the pushed value",
+                    source,
+                    params,
+                )?;
+                Ok(vec![self.container_push(&container, value)])
             }
             (Ty::List(element), "insert") if stmt.args.len() == 2 => {
                 let index = arg(0, self)?;
                 expect(&index, Ty::Num, "the position", source)?;
-                let value = arg(1, self)?;
-                expect(&value, *element, "the inserted value", source)?;
+                let value = self.element_value(
+                    &stmt.args[1],
+                    *element,
+                    "the inserted value",
+                    source,
+                    params,
+                )?;
                 let index = self.scratch_index(index.expr);
-                Ok(vec![self.container_insert(&container, index, value.expr)])
+                Ok(vec![self.container_insert(&container, index, value)])
             }
             (Ty::List(_), "remove") if stmt.args.len() == 1 => {
                 let index = arg(0, self)?;
@@ -6953,10 +8134,10 @@ impl<'a> Unit<'a> {
             (Ty::List(element), "set") if stmt.args.len() == 2 => {
                 let index = arg(0, self)?;
                 expect(&index, Ty::Num, "the position", source)?;
-                let value = arg(1, self)?;
-                expect(&value, *element, "the new value", source)?;
+                let value =
+                    self.element_value(&stmt.args[1], *element, "the new value", source, params)?;
                 let index = self.scratch_index(index.expr);
-                Ok(vec![container.write(index, value.expr)])
+                Ok(vec![container.write(index, value)])
             }
             (Ty::List(_), "reverse") if stmt.args.is_empty() => {
                 let (front, front_init) = self.temp_cell(mk_num("1"));
@@ -7112,24 +8293,43 @@ impl<'a> Unit<'a> {
                 let index = value_of(self, 0)?;
                 expect(&index, Ty::Num, "the position", source)?;
                 let index = self.scratch_index(index.expr);
+                let expr_out = container.read(index);
                 Ok(Typed {
-                    expr: read_bool(*element, container.read(index)),
+                    expr: if element.is_list() || matches!(*element, Ty::Map(..)) {
+                        expr_out
+                    } else {
+                        read_bool(*element, expr_out)
+                    },
                     ty: *element,
                     span: expr.span(),
                 })
             }
-            (Ty::List(element), "first", 0) => Ok(Typed {
-                expr: read_bool(*element, container.read(mk_num("1"))),
-                ty: *element,
-                span: expr.span(),
-            }),
+            (Ty::List(element), "first", 0) => {
+                let expr_out = container.read(mk_num("1"));
+                Ok(Typed {
+                    expr: if element.is_list() || matches!(*element, Ty::Map(..)) {
+                        expr_out
+                    } else {
+                        read_bool(*element, expr_out)
+                    },
+                    ty: *element,
+                    span: expr.span(),
+                })
+            }
             // The last item is the one at the list's length, which the run
             // keeps, so it is one read at a computed index — not a loop.
-            (Ty::List(element), "last", 0) => Ok(Typed {
-                expr: read_bool(*element, container.read(container.length())),
-                ty: *element,
-                span: expr.span(),
-            }),
+            (Ty::List(element), "last", 0) => {
+                let expr_out = container.read(container.length());
+                Ok(Typed {
+                    expr: if element.is_list() || matches!(*element, Ty::Map(..)) {
+                        expr_out
+                    } else {
+                        read_bool(*element, expr_out)
+                    },
+                    ty: *element,
+                    span: expr.span(),
+                })
+            }
             // The whole list as one string.
             (Ty::List(element), "text", 0) => Ok(Typed {
                 expr: self.container_text(&container, *element),
@@ -7177,7 +8377,11 @@ impl<'a> Unit<'a> {
                         .write(container.read(mk_call("operator_add", vec![found, mk_num("1")])))],
                 ));
                 Ok(Typed {
-                    expr: read_bool(*value, slot.read()),
+                    expr: if value.is_list() || matches!(*value, Ty::Map(..)) {
+                        slot.read()
+                    } else {
+                        read_bool(*value, slot.read())
+                    },
                     ty: *value,
                     span: expr.span(),
                 })
@@ -7193,19 +8397,145 @@ impl<'a> Unit<'a> {
                 self.pre.push(mk_block(
                     "control_if",
                     vec![mk_call("operator_gt", vec![found.clone(), mk_num("0")])],
-                    vec![slot.write(read_bool(
-                        *value,
-                        container.read(mk_call("operator_add", vec![found, mk_num("1")])),
-                    ))],
+                    vec![
+                        slot.write(if value.is_list() || matches!(*value, Ty::Map(..)) {
+                            container.read(mk_call("operator_add", vec![found, mk_num("1")]))
+                        } else {
+                            read_bool(
+                                *value,
+                                container.read(mk_call("operator_add", vec![found, mk_num("1")])),
+                            )
+                        }),
+                    ],
                 ));
                 Ok(Typed {
-                    expr: read_bool(*value, slot.read()),
+                    expr: if value.is_list() || matches!(*value, Ty::Map(..)) {
+                        slot.read()
+                    } else {
+                        read_bool(*value, slot.read())
+                    },
                     ty: *value,
                     span: expr.span(),
                 })
             }
+            (ty, "clone", 0) if ty.is_list() || matches!(ty, Ty::Map(..)) => {
+                self.clone_container(&container, ty, expr.span(), source)
+            }
             _ => Err(no_such_method(source, name, method, ty, true)),
         }
+    }
+
+    /// Deep-copy a list or map into a fresh heap container.
+    fn clone_container(
+        &mut self,
+        container: &Container,
+        ty: Ty,
+        span: Span,
+        source: &Rc<Source>,
+    ) -> Result<Typed> {
+        let mark = self.pre.len();
+        let fresh = self.fresh_container();
+        let mut out = self.pre.split_off(mark);
+        let dst = Container::Dynamic {
+            handle: fresh.clone(),
+            space: Space::Heap,
+        };
+        self.clone_container_into(container, ty, &dst, source, &mut out)?;
+        self.pre.extend(out);
+        Ok(Typed {
+            expr: fresh,
+            ty,
+            span,
+        })
+    }
+
+    /// Emit the copy loop for one container into `out`.
+    fn clone_container_into(
+        &mut self,
+        src: &Container,
+        ty: Ty,
+        dst: &Container,
+        source: &Rc<Source>,
+        out: &mut Vec<rasm::Stmt>,
+    ) -> Result<()> {
+        let (length, length_init) = self.temp_cell(src.length());
+        let (cursor, cursor_init) = self.temp_cell(mk_num("1"));
+        let mut body = Vec::new();
+        let step = match ty {
+            Ty::List(element) => {
+                if matches!(*element, Ty::Struct(_)) {
+                    return Err(Error::new(
+                        source.error(Pos::default(), "a container of structs is not supported"),
+                    ));
+                }
+                let value = if element.is_list() || matches!(*element, Ty::Map(..)) {
+                    let src_child = Container::Dynamic {
+                        handle: src.read(cursor.read()),
+                        space: Space::Heap,
+                    };
+                    let mark = self.pre.len();
+                    let fresh = self.fresh_container();
+                    body.extend(self.pre.split_off(mark));
+                    let child = Container::Dynamic {
+                        handle: fresh.clone(),
+                        space: Space::Heap,
+                    };
+                    self.clone_container_into(&src_child, *element, &child, source, &mut body)?;
+                    fresh
+                } else {
+                    read_bool(*element, src.read(cursor.read()))
+                };
+                body.push(self.container_push(dst, value));
+                1
+            }
+            Ty::Map(key, value_ty) => {
+                let key_read = if key.is_list() || matches!(*key, Ty::Map(..)) {
+                    src.read(cursor.read())
+                } else {
+                    read_bool(*key, src.read(cursor.read()))
+                };
+                body.push(self.container_push(dst, key_read));
+                let value = if value_ty.is_list() || matches!(*value_ty, Ty::Map(..)) {
+                    let src_child = Container::Dynamic {
+                        handle: src.read(mk_call("operator_add", vec![cursor.read(), mk_num("1")])),
+                        space: Space::Heap,
+                    };
+                    let mark = self.pre.len();
+                    let fresh = self.fresh_container();
+                    body.extend(self.pre.split_off(mark));
+                    let child = Container::Dynamic {
+                        handle: fresh.clone(),
+                        space: Space::Heap,
+                    };
+                    self.clone_container_into(&src_child, *value_ty, &child, source, &mut body)?;
+                    fresh
+                } else {
+                    read_bool(
+                        *value_ty,
+                        src.read(mk_call("operator_add", vec![cursor.read(), mk_num("1")])),
+                    )
+                };
+                body.push(self.container_push(dst, value));
+                2
+            }
+            _ => {
+                return Err(Error::new(
+                    source.error(Pos::default(), "cannot copy a non-container"),
+                ));
+            }
+        };
+        body.push(cursor.write(mk_call(
+            "operator_add",
+            vec![cursor.read(), mk_num(step.to_string())],
+        )));
+        let done = mk_call(
+            "operator_not",
+            vec![mk_call("operator_gt", vec![cursor.read(), length.read()])],
+        );
+        out.push(length_init);
+        out.push(cursor_init);
+        out.push(mk_block("control_repeat_until", vec![done], body));
+        Ok(())
     }
 
     fn variable_ty(&self, name: &str, source: &Source, span: Span) -> Result<Ty> {
@@ -7304,6 +8634,8 @@ impl<'a> Unit<'a> {
                 }
             }
             Expr::Struct { .. } => Purity::Effectful,
+            Expr::List { .. } => Purity::Effectful,
+            Expr::Map { .. } => Purity::Effectful,
             Expr::Unary { operand, .. } => self.purity_of(operand),
             Expr::Binary { lhs, rhs, .. } => self.purity_of(lhs).max(self.purity_of(rhs)),
             Expr::Interpolated { parts, .. } => parts
@@ -7653,6 +8985,25 @@ fn subst_expr(
             span: *span,
         },
         Expr::Macro(call) => Expr::Macro(subst_macro_call(call, subs, renames, def)),
+        Expr::List { items, span } => Expr::List {
+            items: items
+                .iter()
+                .map(|item| subst_expr(item, subs, renames, def))
+                .collect(),
+            span: *span,
+        },
+        Expr::Map { entries, span } => Expr::Map {
+            entries: entries
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        subst_expr(key, subs, renames, def),
+                        subst_expr(value, subs, renames, def),
+                    )
+                })
+                .collect(),
+            span: *span,
+        },
         Expr::Field { base, name, span } => Expr::Field {
             base: Box::new(subst_expr(base, subs, renames, def)),
             name: name.clone(),
@@ -8085,6 +9436,17 @@ fn collect_calls_expr(expr: &Expr, out: &mut Vec<String>) {
                 collect_calls_expr(value, out);
             }
         }
+        Expr::List { items, .. } => {
+            for item in items {
+                collect_calls_expr(item, out);
+            }
+        }
+        Expr::Map { entries, .. } => {
+            for (key, value) in entries {
+                collect_calls_expr(key, out);
+                collect_calls_expr(value, out);
+            }
+        }
         Expr::Number { .. }
         | Expr::Str { .. }
         | Expr::Bool { .. }
@@ -8425,10 +9787,50 @@ fn describe_expr(expr: &Expr) -> String {
         Expr::Field { base, name, .. } => format!("`{}.{}`", describe_expr(base), name.name),
         Expr::Method { name, .. } => format!("`{}`", name.name),
         Expr::Struct { name, .. } => format!("a `{}` literal", name.name),
+        Expr::List { .. } => "a list literal".to_string(),
+        Expr::Map { .. } => "a map literal".to_string(),
+    }
+}
+
+/// The variable a place expression starts from, through fields and indexes.
+fn root_name(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Name(path) if path.is_single() => Some(path.last().name.as_str()),
+        Expr::Field { base, .. } => root_name(base),
+        Expr::Index { list, .. } => root_name(list),
+        Expr::Method { receiver, .. } => root_name(receiver),
+        _ => None,
     }
 }
 
 /// The variable a place expression is rooted at.
+/// Build the expression an lvalue's accessor path names.
+fn lvalue_expr(name: &str, path: &[ast::Accessor], span: Span) -> Expr {
+    let mut expr = Expr::Name(ast::Path::single(Ident {
+        name: name.to_string(),
+        span,
+    }));
+    for accessor in path {
+        expr = match accessor {
+            ast::Accessor::Field(field) => Expr::Field {
+                base: Box::new(expr),
+                name: field.clone(),
+                span,
+            },
+            ast::Accessor::Index(index) => Expr::Index {
+                list: Box::new(expr),
+                index: Box::new((**index).clone()),
+                span,
+            },
+        };
+    }
+    expr
+}
+
+fn lvalue_prefix(name: &str, path: &[ast::Accessor], span: Span) -> Expr {
+    lvalue_expr(name, path, span)
+}
+
 fn expr_root_name(expr: &Expr) -> Option<&str> {
     match expr {
         Expr::Name(path) if path.is_single() => Some(path.last().name.as_str()),
@@ -8526,6 +9928,10 @@ fn mentions_expr(expr: &Expr, name: &str) -> bool {
         Expr::Macro(call) => call.args.iter().any(|arg| mentions_arg(arg, name)),
         Expr::Param(ident) => ident.name == name,
         Expr::Field { base, .. } => mentions_expr(base, name),
+        Expr::List { items, .. } => items.iter().any(|item| mentions_expr(item, name)),
+        Expr::Map { entries, .. } => entries
+            .iter()
+            .any(|(key, value)| mentions_expr(key, name) || mentions_expr(value, name)),
         Expr::Method { receiver, args, .. } => {
             mentions_expr(receiver, name) || args.iter().any(|arg| mentions_expr(arg, name))
         }

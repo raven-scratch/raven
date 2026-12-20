@@ -38,14 +38,16 @@ sprite "Player" {
 - **Green-flag initialization.** Top-level `let` initializers run once in a
   generated stage bootstrap before user `on flag_clicked` scripts, which are
   started by an internal broadcast after initialization.
-- **Owned places.** Scalars and dropdown values copy; lists, maps and structs
-  are owned places. Block-local structs move when assigned as a whole, while
-  top-level state and field reads stay usable; `clone()` copies without moving.
-  A block `let` may shadow an outer local or parameter.
+- **Owned values and handles.** Scalars and dropdown values copy; lists, maps
+  and structs are owned values managed by the VMS. Lists and maps nest and can
+  be assigned, passed, returned and deep-cloned; structs may contain container
+  fields. Block-local bindings move when used as a whole, while top-level state,
+  field reads and indexing stay usable; `clone()` copies without moving. A
+  block `let` may shadow an outer local or parameter.
 - **Functions.** `fn` is the one run-time callable. It takes copy parameters
-  and struct parameters by value, `&T`, or `&mut T`; may declare a return type
-  (`num`, `str`, `bool` or a struct, including nested structs); and lowers to a
-  Scratch custom block with VMS frames for struct arguments/results. Calls
+  and struct or container parameters by value, `&T`, or `&mut T`; may declare a
+  return type (`num`, `str`, `bool`, a struct, or a list/map); and lowers to a
+  Scratch custom block with VMS frames/handles for arguments/results. Calls
   check borrows across all arguments, and `&mut` changes are copied back.
   Without a return type it is a procedure. `warp` is an optional modifier after
   the parameters; without it the block yields normally.

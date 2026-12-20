@@ -96,12 +96,13 @@ sound "beep" = "assets/beep.wav";
   are visited depth-first in `use` order, dependencies before the module that
   imports them and each module only once, in source order. Reusing an asset name
   in the same target is a compile error, so the order has no hidden duplicates.
-- `struct` fields are scalar types or other structs; a struct is a place, not a
-  value, and is limited to 64 cells.
+- `struct` fields are scalar types, other structs, or list/map types; a struct
+  is limited to 64 cells.
 
-Types are `num`, `str`, `bool`, `list<T>`, `map<K, V>` (scalar keys and values),
-and user `struct` names. `list<T>` holds scalars only. `list` and `map` are type
-names only; there are no separate `list` or `map` declaration keywords.
+Types are `num`, `str`, `bool`, `list<T>`, `map<K, V>`, and user `struct` names.
+List items and map values may themselves be lists or maps; map keys are scalars,
+and containers cannot hold structs. `list` and `map` are type names only; there
+are no separate `list` or `map` declaration keywords.
 
 ## Definitions
 
@@ -118,20 +119,20 @@ macro tile($x: expr<num>, $y: expr<num> = 0) -> Point { Point { x: $x, y: $y } }
 let doubled = twice!(21);
 ```
 
-- `fn` is a function. It takes parameters that are scalars, dropdown values or
-  structs; a struct parameter is written `p: Point` for an owned copy, `p: &Point`
-  for a read borrow, or `p: &mut Point` for a mutable borrow. Copy parameters
-  are never `&`. It has a statement body and an optional tail expression, and
-  may declare a return type: `num`, `str`, `bool` or a struct (nested structs
-  included). A `return` statement and a tail
+- `fn` is a function. It takes parameters that are scalars, dropdown values,
+  structs or list/map containers; a struct or container parameter is written
+  `p: Point` / `xs: list<num>` for an owned value, `p: &Point` for a read
+  borrow, or `p: &mut Point` for a mutable borrow. Copy parameters are never
+  `&`. It has a statement body and an optional tail expression, and may declare
+  a return type: `num`, `str`, `bool`, a struct, or a list/map. A `return`
+  statement and a tail
   expression are both checked against the declared type. A function without a
   return type is void. An optional `warp` keyword after the return type runs
   the custom block without screen refreshes; without it the block yields like
   any Scratch custom block. Calls compile to a Scratch custom block plus VMS
-  result cells; a struct-returning call is a place and is only written in a
-  `let` initializer, a `return`, or another function's tail. Parameters are
-  struct frames or copy values; list/map parameters and returns are refused; see
-  [types](types.md). A recursive `fn` that returns a value or takes a struct
+  result cells; a struct-returning call is a place, and a container return is a
+  value carrying a heap handle. See [types](types.md). A recursive `fn` that
+  returns a value or takes a struct or container
   parameter is rejected; a recursive void `fn` without struct parameters is
   accepted only when it allocates no VMS cells in its body (`let` or a `for`
   counter). `raven-opt` may inline a safe call when the result is no larger
@@ -193,13 +194,15 @@ Rust precedence and the usual operators, but the operators are Scratch's:
   otherwise case-insensitive text). `!=` is equality plus `not`. Relational
   operators are Scratch comparisons and do not chain.
 - `&&` and `||` are eager, like Scratch's `and`/`or`. `!` is `not`.
-- Lists: `l[i]`, `l.at(i)`, `l.first()`, `l.last()`, `l.text()`; assignment to
+- Lists: literals `[1, 2]` (nested when the expected type says so),
+  `l[i]`, `l.at(i)`, `l.first()`, `l.last()`, `l.text()`; assignment to
   an index grows the list. Statement methods are `push`, `pop`, `insert`,
   `set`, `remove`, `clear`, `reverse` and `extend`. Indices are unchecked (an
   out-of-range read is the empty string). They are one-based by default, or
   zero-based when the manifest sets `[project] index_base = 0`; see
   [types](types.md).
-- Maps: `m.get(k)`, `m.get_or(k, fallback)`, `m.has(k)`, `m.set(k, v)`,
+- Maps: literals `map { "a": [1] }` (and `[]` for the empty map), `m.get(k)`,
+  `m.get_or(k, fallback)`, `m.has(k)`, `m.set(k, v)`,
   `m.remove(k)`.
 - Struct fields: `p.x` (a statically known VMS cell).
 - Conversions: `num(x)` and `str(x)` are free re-tags with no parsing or
@@ -217,22 +220,24 @@ menu Scratch lets a reporter fill. A raw string is not a dropdown value.
 ## Ownership and places
 
 `num`, `str`, `bool` and dropdown values copy. `list<T>`, `map<K, V>` and
-`struct` are owned places: a list or map cannot be assigned, compared, or
-passed to a function. Lists and maps are created by their declaration and
-mutated through methods. Structs are created by a `let` initializer, returned
-by an `fn`, or built as a place. A struct-returning call is accepted only where
-a place is made (`let`, `return`, or a tail expression).
+`struct` are owned values. Lists and maps can be created by literals, method
+results, fields, indices or function calls, assigned, passed to functions,
+cloned and returned. Structs are created by a `let` initializer, returned by an
+`fn`, or built as a place. A struct-returning call is accepted only where a
+place is made (`let`, `return`, or a tail expression).
 
-A block-local struct binding follows a move rule. Writing `let b: Point = a;`
-moves the whole value out of `a`; `a` is then unusable in that block. Copying
-one field out of a struct does not move the struct. Top-level and shared
+A block-local struct or container binding follows a move rule. Writing
+`let b: Point = a;` moves the whole value out of `a`; `a` is then unusable in
+that block. Copying one field out of a struct does not move the struct; an
+index or field used as a container value shares that container. Top-level and shared
 declarations are persistent state, not owning local bindings, so copying from
-them is always allowed. `a.clone()` copies an owned struct without moving it.
+them is always allowed. `a.clone()` makes a deep copy without moving `a`.
 
-Struct parameters are copied into a per-call VMS frame. `p: Point` moves a
-block-local argument into that frame (the caller's binding becomes unusable);
-`p: &Point` and `p: &mut Point` borrow the caller's place instead. Borrowed
-arguments are copied in and, for `&mut`, copied back after the call. A call is
+Struct and container parameters are copied into a per-call VMS frame.
+`p: Point` moves a block-local argument into that frame (the caller's binding
+becomes unusable); `p: &Point` and `p: &mut Point` borrow the caller's place
+instead. Borrowed arguments are copied in and, for `&mut`, copied back after the
+call. A call is
 checked as a whole: two `&` borrows of one variable are allowed, but a `&mut`
 borrow cannot overlap another borrow or a move of the same variable. A shared
 `&` parameter rejects field writes and forwarding to `&mut`; a mutable `&mut`

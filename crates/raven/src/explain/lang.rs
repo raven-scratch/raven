@@ -45,17 +45,21 @@ pub const RULES: &str = r#"
 # top-level `let` takes its type from the literal initializer when omitted.
 # The only conversions are `num(x)` and `str(x)`, and both are free re-tags. There
 # is no `bool(x)`: write the comparison you meant.
-# `list<T>`, `map<K, V>` and `struct` are owned places. A list or map cannot be
-# assigned, compared, passed or returned; it is created by its declaration and
-# mutated through methods. A struct field may be another struct, not a list or
-# map. A block-local struct binding moves when assigned as a whole:
-# `let b: T = a;` moves `a`, and later use of `a` in that block is an error.
-# Reading a field does not move the struct, top-level/shared declarations remain
-# copyable, and `a.clone()` copies without moving. An `fn` may take a struct by
-# value (`p: Point`), by shared reference (`p: &Point`), or by mutable reference
-# (`p: &mut Point`), and may return a struct. Struct parameters use per-call VMS
-# frames. `&T`/`&mut T` copy the caller's place in, and `&mut T` copies it back
-# after the call. At every call, borrows are checked across all arguments: `&`
+# `list<T>`, `map<K, V>` and `struct` are owned values. List items and map
+# values may be nested lists or maps; a struct field may be a scalar, another
+# struct, a list or a map. A list or map cannot hold a struct and map keys are
+# scalars. Containers are created by literals, fields, indices, methods or calls,
+# may be assigned, compared only through methods, passed to functions, cloned
+# and returned. A block-local struct or container binding moves when used as a
+# whole value: `let b: T = a;` moves `a`, and later use of `a` in that block is
+# an error. Reading a field does not move a struct, indexing does not move its
+# container, top-level/shared declarations remain copyable, and `a.clone()`
+# deep-copies without moving. An `fn` may take a struct or container by value
+# (`p: Point`, `xs: list<num>`), by shared reference (`p: &Point`), or by
+# mutable reference (`p: &mut Point`), and may return one. Struct and container
+# parameters use per-call VMS frames and handles. `&T`/`&mut T` copy the
+# caller's place in, and `&mut T` copies it back after the call. At every call,
+# borrows are checked across all arguments: `&`
 # borrows may repeat, but `&mut` cannot overlap another borrow or a move of the
 # same variable, and a moved or borrowed variable cannot be used as required.
 # The check is whole-variable (fields of one variable share its ownership). A
@@ -63,8 +67,8 @@ pub const RULES: &str = r#"
 # forward. A struct literal initializes a `let` place, or is the return or tail
 # expression of a struct-returning `fn`. A block `let` may shadow an outer local
 # or parameter.
-# A recursive `fn` with a return type or a struct parameter is refused; a
-# recursive void `fn` without struct parameters is allowed only without a `let`
+# A recursive `fn` with a return type or a struct/container parameter is
+# refused; a recursive void `fn` without frame parameters is allowed only without a `let`
 # (or `for`, which needs a VMS cell) in its body, because every call shares one
 # cell per declaration.
 
@@ -94,10 +98,10 @@ pub const RULES: &str = r#"
 # A macro parameter used in more than one statement of an expansion must be
 # given an expression that is safe to evaluate more than once.
 # An `fn` has copy parameters (`num`, `str`, `bool`, menu types) plus optional
-# struct parameters passed by value or `&`/`&mut`, an optional result type and
-# an optional `warp` modifier (off by default). It is a real Scratch custom
-# block; struct parameters and return values use VMS frames. A recursive `fn`
-# with a return type or struct parameters is refused.
+# struct or list/map parameters passed by value or `&`/`&mut`, an optional result
+# type and an optional `warp` modifier (off by default). It is a real Scratch
+# custom block; struct/container parameters and results use VMS frames and
+# handles. A recursive `fn` with a return type or frame parameters is refused.
 # Module imports must be acyclic.
 
 # # Vanilla Scratch only
@@ -143,10 +147,10 @@ costume     = { attr } "costume" STRING "=" STRING ";"
 sound       = { attr } "sound" STRING "=" STRING ";"
 attr        = '#' '[' IDENT [ "(" attr_arg { "," attr_arg } ")" ] "]"
 attr_arg    = NUMBER | "-" NUMBER | STRING
-initializer = literal | "[" [ literal { "," literal } ] "]" | struct_literal
+initializer = literal | list_literal | map_literal | struct_literal
 
-type        = "num" | "str" | "bool" | "list" "<" scalar ">"
-            | "map" "<" scalar "," scalar ">" | IDENT
+type        = "num" | "str" | "bool" | "list" "<" type ">"
+            | "map" "<" scalar "," type ">" | IDENT
 scalar      = "num" | "str" | "bool"
 
 fn_def      = "fn" IDENT "(" [ fn_params ] ")" [ "->" type ] [ "warp" ] block
@@ -188,7 +192,9 @@ term        = unary { ( "*" | "/" | "%" ) unary }
 unary       = ( "!" | "-" ) unary | postfix
 postfix     = atom { "[" expr "]" | "." IDENT [ "(" [ expr { "," expr } ] ")" ] }
 atom        = NUMBER | STRING | fstring | "true" | "false" | IDENT
-            | path | "(" expr ")"
+            | path | "(" expr ")" | list_literal | map_literal
+list_literal= "[" [ expr { "," expr } ] "]"
+map_literal = "map" "{" [ expr ":" expr { "," expr ":" expr } ] "}"
 "#;
 
 /// `syntax` — the reference form of the syntax guide.
@@ -223,11 +229,11 @@ pub const SYNTAX: &str = r#"
 
 # # Definitions
 # `fn name(params) [-> type] [warp] { statements }` is a real Scratch custom
-# block. Copy parameters are `num`, `str`, `bool` or a menu type; struct
-# parameters are written `p: T`, `p: &T` or `p: &mut T` and travel in a per-call
-# VMS frame. A returned value is an optional scalar or struct result carried
-# through VMS cells. `warp` runs the custom block without screen refreshes and
-# is off by default.
+# block. Copy parameters are `num`, `str`, `bool` or a menu type; struct and
+# list/map parameters are written `p: T`, `p: &T` or `p: &mut T` and travel in a
+# per-call VMS frame or handle. A returned value may be a scalar, struct, list
+# or map carried through VMS cells or a handle. `warp` runs the custom block
+# without screen refreshes and is off by default.
 # `macro name(params) -> type|stmts { … }` has expression, identifier and
 # statement-block parameters and is expanded at compile time. Trailing `expr`
 # parameters may have defaults; overloads by arity are allowed when their
@@ -292,31 +298,30 @@ pub const SYNTAX: &str = r#"
 pub const TYPES: &str = r#"
 ## types
 # # The types
-# Scalars: `num`, `str`, `bool`. Containers: `list<T>` and `map<K, V>` where T,
-# K and V are scalars. `struct Name { field: type, … }` is an owned place whose
-# fields may be scalars or other structs; a struct field cannot be a list or map.
-# A `list` or `map` type is written with scalar element/key/value types only.
-# There is no tuple, union, enum or generic type parameter. Menu types (for
+# Scalars: `num`, `str`, `bool`. Containers: `list<T>` and `map<K, V>` where T
+# and V may be scalars or containers, and K is a scalar. `struct Name { field:
+# type, … }` is an owned record whose fields may be scalars, other structs,
+# lists or maps. A list or map cannot hold a struct. There is no tuple, union,
+# enum or generic type parameter. Menu types (for
 # example `Key`, `MathOp`, `Costume`, `Sprite`) are first-class values whose
 # constructors and uses are checked against the Scratch menu they belong to.
 
 # # Values and places
 # `num`, `str`, `bool` and menu values are copyable scalar values.
-# `list<T>`, `map<K, V>` and `struct` are owned places. A list or map cannot be
-# assigned, compared or passed; it is created by a declaration and mutated
-# through methods. A map declaration starts empty with `[]` and adds pairs with
-# `set`. A struct may be passed to an `fn` by value, as `&T` (shared borrow), or
-# as `&mut T` (mutable borrow), and may be returned. Struct parameters use a
-# per-call VMS frame: by value moves a block-local argument into it; `&`/`&mut`
-# copy the caller's place in, and `&mut` copies it back after the call. `clone()`
-# copies a struct without moving it. A block-local struct binding moves when
-# assigned as a whole; field reads and top-level/shared declarations remain
-# copyable. Calls check borrows across all arguments with a whole-variable rule:
-# `&` may repeat, but `&mut` cannot overlap another borrow or a move of the same
-# variable; `&T` cannot write or be passed as `&mut T`.
-# A list or map has a three-cell handle: base index, length and capacity. Item
-# cells live after the handle, in `_vms` for fixed-size storage or in `_heap`
-# for growable runs.
+# `list<T>`, `map<K, V>` and `struct` are owned values. Containers are created by
+# literals (`[1, 2]`, `[[1], [2]]`, `map { "a": [1] }`, or `[]` for an empty
+# map/list typed by its context), fields, indices, methods or calls; they can be
+# assigned, passed by value or by `&`/`&mut`, cloned and returned. `clone()`
+# deep-copies containers and struct fields. A block-local struct or container
+# binding moves when used as a whole value; field reads, indexing and
+# top-level/shared declarations remain copyable. Calls check borrows across all
+# arguments with a whole-variable rule: `&` may repeat, but `&mut` cannot overlap
+# another borrow or a move of the same variable; `&T` cannot write or be passed
+# as `&mut T`. Struct and container parameters/results use per-call VMS frames
+# and heap handles; nested handles are ordinary values stored in item cells.
+# A heap container has a header of base index, length and capacity followed by
+# item cells; static top-level containers may live in `_vms`. Allocation is not
+# garbage-collected.
 
 # # Scalars and Scratch coercion
 # `num`, `str` and `bool` are distinct static types. `num(x)` and `str(x)` are
@@ -340,8 +345,8 @@ pub const TYPES: &str = r#"
 # infer its type from its initializer and may shadow an outer local or parameter
 # of the same name. A `let` in a script or `fn` is one VMS cell per declaration,
 # reused on each execution. A recursive `fn` that returns a value or takes a
-# struct parameter is rejected, so its frame is never re-entered while in use.
-# A recursive void `fn` without struct parameters is accepted only when it
+# struct/container parameter is rejected, so its frame is never re-entered while in use.
+# A recursive void `fn` without frame parameters is accepted only when it
 # allocates no VMS cells (no `let` or `for` counter) in its body, which would
 # otherwise be shared by every call.
 # References exist only as `fn` parameter modes: there is no `&place` expression
@@ -371,18 +376,20 @@ pub const MEMORY: &str = r#"
 
 # # _vms
 # The stage declares `_vms`, one list of cells. Each top-level or block `let`,
-# list/map handle, struct field and procedure result or temporary is one cell at
-# a constant index chosen by the compiler; `const` occupies no cell. The layout
+# container handle, struct field and procedure result or temporary is one cell
+# at a constant index chosen by the compiler; `const` occupies no cell. The layout
 # is written to `layout.json` by `raven build --debug` and printed in the
 # expanded raven-asm. A project that declares no state emits no `_vms`.
 
 # # _heap
-# Lists and maps that can grow live in runs allocated from `_heap`, at most one
-# stage list. It stores a run as consecutive cells: three handle cells (base,
-# length, capacity) followed by the item cells. Growth copies a run to a larger
-# region when capacity is exceeded. Scratch refuses `add to list` past 200,000
-# items; the compiler and runtime never address beyond what Scratch allows.
-# `_heap` is declared only if some list or map in the project can grow.
+# Lists and maps that can grow or are nested/block-local live as heap objects in
+# `_heap`, at most one stage list. A handle is a number naming a run of three
+# header cells (base, length, capacity) followed by the item cells; nested
+# containers are stored as child handles in item cells. Allocation appends a new
+# run; growth copies a run to a larger region and updates its header. Scratch
+# refuses `add to list` past 200,000 items; the compiler and runtime never
+# address beyond what Scratch allows. `_heap` is declared only if some container
+# in the project is heap-backed. Allocations are never freed or reused.
 
 # # What is not declared
 # There is no `_stackN`, no `_console`, no per-script arena and no Scratch
@@ -394,15 +401,18 @@ pub const MEMORY: &str = r#"
 # A `let` outside an `fn` is lowered to a VMS cell reused on each pass of its
 # block. A `let` inside an `fn` is one VMS cell for the whole function, and a
 # recursive `fn` with frame parameters or a result may not declare one. An `fn`
-# has copy parameters and optional struct parameters in a per-call VMS frame, an
-# optional `warp` flag and a VMS result frame when it returns a value: a scalar
-# result is read back into an expression and a struct result into the caller's
-# place. Borrowed arguments are copied in and `&mut` is copied back.
+# has copy parameters and optional struct/container parameters in a per-call
+# VMS frame, an optional `warp` flag and a VMS result frame/handle when it
+# returns a value: a scalar result is read back into an expression, a struct
+# result into the caller's place, and a container result is a handle. Borrowed
+# arguments are copied in and `&mut` is copied back; value/`&mut` static
+# top-level containers are copied to the heap and back.
 
 # # Types and storage
-# A scalar `let` is one fixed cell. A `list` or `map` is a handle plus a
-# run; a `struct` is a fixed run of cells laid out in declaration order, with a
-# field at a constant offset. Ownership rules are on the types page. There are
+# A scalar `let` is one fixed cell. A `list` or `map` is a handle (or a static
+# top-level run); a `struct` is a fixed run of cells laid out in declaration
+# order, with a field at a constant offset, and a container field stores a
+# handle. Ownership rules are on the types page. There are
 # no decorators, no `watch`, no `_console` and no direct Scratch storage.
 
 # # Reproducibility

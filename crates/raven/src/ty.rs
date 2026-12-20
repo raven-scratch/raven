@@ -74,7 +74,7 @@ fn intern_ty(ty: Ty) -> &'static Ty {
         .lock()
         .expect("the container type table is not poisoned");
     if let Some(found) = types.iter().find(|existing| ***existing == ty) {
-        return *found;
+        return found;
     }
     let leaked: &'static Ty = Box::leak(Box::new(ty));
     types.push(leaked);

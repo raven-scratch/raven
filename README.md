@@ -230,14 +230,15 @@ is the contract. It is implemented — `raven build` writes a working `.sb3`:
   in `_heap`. There is no `_stackN`, `_console`, watch, decorator or per-sprite
   arena: a cell index means the same thing in every target. A program cannot name
   a Scratch variable or list — the blocks that do are refused with an
-  explanation. A `struct` is an owned place: a fixed frame of cells, so
-  `line.to.x` is one block. Lists and maps are owned places and are never copied
-  or passed; a `list<T>` is a **run of cells** with a handle, and a `map<K, V>`
-  is the same run holding alternating keys and values. A run that grows lives in
-  `_heap`, which is a list of its own so that a large table cannot stop a growing
-  list. Block-local struct bindings follow a move rule: assigning the whole
-  binding moves it, so using the source afterwards is an error, while top-level
-  and shared state and single-field reads remain usable.
+  explanation. A `struct` is a fixed frame of cells, so `line.to.x` reads a
+  constant offset. Lists and maps are owned values: a `list` holds scalar or
+  child-container handles, and a `map` holds scalar keys with scalar or
+  container values. They support literals, indexing, methods, assignment,
+  passing by value or `&`/`&mut`, deep `clone()` and returns. Heap containers
+  live in `_heap` as handle-addressed runs, while static top-level runs may stay
+  in `_vms`. Block-local struct and container bindings follow a move rule:
+  using the whole binding moves it, while top-level/shared state, field reads
+  and indexing remain usable; structs may also contain container fields.
 * **Assets** — one declaration per costume or sound, with Rust-style metadata
   attributes: `#[center(x, y)] #[bitmap_resolution(n)] costume "idle" = "idle.svg";`
   and `#[format("wav")] #[rate(n)] #[sample_count(n)] sound "beep" = "beep.wav";`.

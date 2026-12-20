@@ -456,18 +456,18 @@ impl Parser<'_> {
         if self.at_kw(Kw::List) {
             self.bump();
             self.expect(P::Lt)?;
-            let element = self.scalar("an element type")?;
+            let element = self.ty()?;
             self.expect(P::Gt)?;
-            return Ok(Ty::list(Ty::from(element)));
+            return Ok(Ty::list(element));
         }
         if self.at_kw(Kw::Map) {
             self.bump();
             self.expect(P::Lt)?;
-            let key = self.scalar("a key type")?;
+            let key = self.ty()?;
             self.expect(P::Comma)?;
-            let value = self.scalar("a value type")?;
+            let value = self.ty()?;
             self.expect(P::Gt)?;
-            return Ok(Ty::map(Ty::from(key), Ty::from(value)));
+            return Ok(Ty::map(key, value));
         }
         if let Tok::Ident(name) = self.peek().clone() {
             self.bump();
@@ -493,19 +493,6 @@ impl Parser<'_> {
             let field = self.expect_ident("a field name")?;
             self.expect(P::Colon)?;
             let ty = self.ty()?;
-            if ty.is_list() {
-                return Err(self
-                    .err(
-                        field.span,
-                        format!(
-                            "`{}` is a `{}`, which cannot be a field",
-                            field.name,
-                            ty.name()
-                        ),
-                    )
-                    .note("a struct is a fixed run of one cell per scalar field")
-                    .note("a list is a Scratch list; declare it beside the struct instead"));
-            }
             if fields.iter().any(|f| f.name.name == field.name) {
                 return Err(self.err(field.span, format!("`{}` is declared twice", field.name)));
             }
@@ -1423,18 +1410,75 @@ impl Parser<'_> {
         let path = self.accessors()?;
 
         // `receiver.method(args);` — a VMS method used for its effect.
-        if let [Accessor::Field(name)] = path.as_slice() {
-            if self.at_punct(P::LParen) {
-                if !callee.is_single() {
-                    return Err(self.err(start, "a method is called on one value"));
+        if let Some(Accessor::Field(name)) = path.last() {
+            if self.at_punct(P::LParen) && callee.is_single() {
+                let mut receiver = Expr::Name(callee);
+                for accessor in &path[..path.len() - 1] {
+                    receiver = match accessor {
+                        Accessor::Field(field) => Expr::Field {
+                            base: Box::new(receiver),
+                            name: field.clone(),
+                            span: start,
+                        },
+                        Accessor::Index(index) => Expr::Index {
+                            list: Box::new(receiver),
+                            index: index.clone(),
+                            span: start,
+                        },
+                    };
                 }
                 let args = self.args()?;
-                self.expect(P::Semi)?;
-                return Ok(Stmt::Method(MethodStmt {
-                    receiver: Expr::Name(callee),
+                let mut expr = Expr::Method {
+                    receiver: Box::new(receiver),
                     name: name.clone(),
                     args,
                     span: start,
+                };
+                while self.at_punct(P::Dot) || self.at_punct(P::LBracket) {
+                    if self.at_punct(P::LBracket) {
+                        let span = self.bump().span;
+                        let index = self.expr()?;
+                        self.expect(P::RBracket)?;
+                        expr = Expr::Index {
+                            list: Box::new(expr),
+                            index: Box::new(index),
+                            span,
+                        };
+                    } else {
+                        let span = self.bump().span;
+                        let field = self.expect_ident("a field or method name")?;
+                        if self.at_punct(P::LParen) {
+                            let args = self.args()?;
+                            expr = Expr::Method {
+                                receiver: Box::new(expr),
+                                name: field,
+                                args,
+                                span,
+                            };
+                        } else {
+                            expr = Expr::Field {
+                                base: Box::new(expr),
+                                name: field,
+                                span,
+                            };
+                        }
+                    }
+                }
+                let Expr::Method {
+                    receiver,
+                    name,
+                    args,
+                    span,
+                } = expr
+                else {
+                    return Err(self.err(start, "a method call statement must end in a method"));
+                };
+                self.expect(P::Semi)?;
+                return Ok(Stmt::Method(MethodStmt {
+                    receiver: *receiver,
+                    name,
+                    args,
+                    span,
                 }));
             }
         }
@@ -1909,6 +1953,36 @@ impl Parser<'_> {
                 let expr = self.expr()?;
                 self.expect(P::RParen)?;
                 Ok(expr)
+            }
+            Tok::Punct(P::LBracket) => {
+                self.bump();
+                let mut items = Vec::new();
+                if !self.at_punct(P::RBracket) {
+                    loop {
+                        items.push(self.struct_value()?);
+                        if !self.eat(P::Comma) {
+                            break;
+                        }
+                    }
+                }
+                self.expect(P::RBracket)?;
+                Ok(Expr::List { items, span })
+            }
+            Tok::Kw(Kw::Map) if self.at_punct_n(1, P::LBrace) => {
+                self.bump();
+                self.bump();
+                let mut entries = Vec::new();
+                while !self.at_punct(P::RBrace) {
+                    let key = self.expr()?;
+                    self.expect(P::Colon)?;
+                    let value = self.struct_value()?;
+                    entries.push((key, value));
+                    if !self.eat(P::Comma) {
+                        break;
+                    }
+                }
+                self.expect(P::RBrace)?;
+                Ok(Expr::Map { entries, span })
             }
             Tok::Ident(_) => {
                 let mut segments = vec![self.expect_ident("an expression")?];
