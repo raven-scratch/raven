@@ -319,9 +319,13 @@ pub const TYPES: &str = r#"
 # another borrow or a move of the same variable; `&T` cannot write or be passed
 # as `&mut T`. Struct and container parameters/results use per-call VMS frames
 # and heap handles; nested handles are ordinary values stored in item cells.
-# A heap container has a header of base index, length and capacity followed by
-# item cells; static top-level containers may live in `_vms`. Allocation is not
-# garbage-collected.
+# A heap container has a header of base index, length and capacity, and its
+# item cells live in `_heap`; static top-level containers may live in `_vms`.
+# There is no tracing collector. Owned block-local containers and structs
+# release their heap children at scope exit, on reassignment, and when a stored
+# element or field is overwritten or removed. Moves clear the source cells so
+# the same handle is released once; top-level and shared values are persistent
+# roots. Freed headers and runs are reused by the allocator.
 
 # # Scalars and Scratch coercion
 # `num`, `str` and `bool` are distinct static types. `num(x)` and `str(x)` are
@@ -383,13 +387,20 @@ pub const MEMORY: &str = r#"
 
 # # _heap
 # Lists and maps that can grow or are nested/block-local live as heap objects in
-# `_heap`, at most one stage list. A handle is a number naming a run of three
-# header cells (base, length, capacity) followed by the item cells; nested
-# containers are stored as child handles in item cells. Allocation appends a new
-# run; growth copies a run to a larger region and updates its header. Scratch
-# refuses `add to list` past 200,000 items; the compiler and runtime never
-# address beyond what Scratch allows. `_heap` is declared only if some container
-# in the project is heap-backed. Allocations are never freed or reused.
+# `_heap`, at most one stage list. A heap object's handle is the numeric index
+# of its three header cells (base, length, capacity); the item cells live in
+# `_heap` and nested containers are stored as child handles in item cells.
+# Allocation appends a new run or reuses a freed one; growth copies a run to a
+# larger region and updates its header. Owned block-local containers and
+# structs release their heap children at scope exit, on reassignment, and when
+# a stored element or field is overwritten or removed. `__vh_free` returns a
+# header and its item run to free lists kept in two fixed `_vms` cells, and
+# allocation/reserve reuse them. Moves clear the source cells first so a value
+# is not released twice; top-level and shared values are persistent roots and
+# are never dropped by a local scope. Scratch refuses `add to list` past
+# 200,000 items; the compiler and runtime never address beyond what Scratch
+# allows. `_heap` is declared only if some container in the project is
+# heap-backed.
 
 # # What is not declared
 # There is no `_stackN`, no `_console`, no per-script arena and no Scratch
@@ -443,6 +454,8 @@ pub const COSTS: &str = r#"
 #   for k, v in mapName    key/value cells, cursor advances by two
 #   match                  one branch per arm, subject copied when needed
 #   return expr            write fn result + stop this script
+#   owned local exit       release heap children, then zero the cells; a moved
+#                          binding was already cleared, so it costs no drop
 
 # # Expressions
 #   + - * / %  < > <= >= == !=   one or two Scratch reporter blocks
@@ -458,13 +471,15 @@ pub const COSTS: &str = r#"
 #   p.x                         one VMS item at a constant index
 
 # # Containers
-# A list/map handle is three cells (base, length, capacity). Access checks the
-# index against length. Growth copies the run to a larger run and updates the
-# handle. Methods such as push, pop, insert, remove, clear, set, reverse and
-# extend are statement forms; get, get_or, has, first, last, at and text are
-# value forms.
-# An out-of-range read is an empty string, matching Scratch; writing past the
-# end extends the list.
+# A heap list/map is addressed by a handle to a three-cell header (base, length,
+# capacity) in `_heap`. Access checks the index against length. Growth copies
+# the run to a larger run and updates the handle, reusing a freed run when one
+# is large enough. Methods such as push, pop, insert, remove, clear, set,
+# reverse and extend are statement forms; get, get_or, has, first, last, at and
+# text are value forms. Removing or overwriting a stored container value
+# releases its handle; owned block-local containers release their children at
+# scope exit. An out-of-range read is an empty string, matching Scratch;
+# writing past the end extends the list.
 
 # # Definitions
 # Top-level `let` and `const` emit data (top-level `let` also receives a

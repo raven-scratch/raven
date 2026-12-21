@@ -43,7 +43,9 @@ sprite "Player" {
   be assigned, passed, returned and deep-cloned; structs may contain container
   fields. Block-local bindings move when used as a whole, while top-level state,
   field reads and indexing stay usable; `clone()` copies without moving. A
-  block `let` may shadow an outer local or parameter.
+  block `let` may shadow an outer local or parameter. Owned heap values are
+  released with deterministic scope, reassignment and container-update drops,
+  and freed headers and runs are reused from allocator free lists.
 - **Functions.** `fn` is the one run-time callable. It takes copy parameters
   and struct or container parameters by value, `&T`, or `&mut T`; may declare a
   return type (`num`, `str`, `bool`, a struct, or a list/map); and lowers to a

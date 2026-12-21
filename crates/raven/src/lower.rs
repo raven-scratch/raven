@@ -41,7 +41,7 @@ use raven_asm::ast as rasm;
 use raven_scratch::catalog::{self, BlockSpec, Shape, Wire};
 use raven_scratch::diag::{Diag, Error, Pos, Result, Source};
 
-use crate::ast::{self, Block, Expr, Ident, Item, MacroArg, MacroBody, Stmt};
+use crate::ast::{self, Block, Expr, Ident, Item, LoopKind, MacroArg, MacroBody, Stmt};
 use crate::diag::Span;
 use crate::menu;
 use crate::module::{Program, TargetPlan, Unit as FileUnit};
@@ -144,9 +144,27 @@ struct Memory {
     heap: usize,
     /// The starting value of each heap cell, by cell index - 1.
     heap_init: Vec<Option<rasm::Literal>>,
+    /// Two fixed cells holding the heap allocator's free-list heads:
+    /// `[header list, chunk list]`. Allocated on first use so a program
+    /// with no memory-manager helper does not pay for them.
+    alloc_meta: Option<[usize; 2]>,
 }
 
 impl Memory {
+    /// The two cells that hold the heap allocator's free-list heads.
+    fn allocator_meta(&mut self) -> [usize; 2] {
+        if let Some(meta) = self.alloc_meta {
+            return meta;
+        }
+        let first = self.alloc_fixed_cells(2);
+        let meta = [first, first + 1];
+        let zero = rasm::Literal::Number("0".to_string());
+        self.set_fixed_init(meta[0], zero.clone());
+        self.set_fixed_init(meta[1], zero);
+        self.alloc_meta = Some(meta);
+        meta
+    }
+
     /// Hand out the next fixed cell. Cells are 1-based, as Scratch lists are.
     fn alloc_fixed(&mut self) -> usize {
         self.fixed += 1;
@@ -1512,6 +1530,29 @@ fn dynamic_item_at(handle: &rasm::Expr, space: Space, index: rasm::Expr) -> rasm
     }
 }
 
+/// Whether every path through a block leaves the function.
+///
+/// This is deliberately conservative: a macro is treated as falling through
+/// because its body is expanded during lowering, not here.
+fn block_diverges(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(stmt_diverges)
+}
+
+fn stmt_diverges(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Return(_) => true,
+        Stmt::If(if_stmt) => if_stmt.else_branch.as_ref().is_some_and(|else_branch| {
+            block_diverges(&if_stmt.then_branch) && block_diverges(else_branch)
+        }),
+        Stmt::Match(match_stmt) => {
+            match_stmt.arms.iter().any(|arm| arm.pattern.is_none())
+                && match_stmt.arms.iter().all(|arm| block_diverges(&arm.body))
+        }
+        Stmt::Loop(loop_stmt) => matches!(loop_stmt.kind, LoopKind::Forever),
+        _ => false,
+    }
+}
+
 /// The expression a helper sees its handle as: the cell index it was passed.
 fn handle_param() -> rasm::Expr {
     mk_call("argument_reporter_string_number", vec![mk_str("h")])
@@ -1596,6 +1637,19 @@ fn out_read(space: Space) -> rasm::Expr {
     mk_call("data_itemoflist", vec![param("out"), mk_str(space.list())])
 }
 
+/// `item (index) of <space>` at a raw, 1-based arena cell.
+fn arena_item_at(space: Space, index: rasm::Expr) -> rasm::Expr {
+    mk_call("data_itemoflist", vec![index, mk_str(space.list())])
+}
+
+/// `replace item (index) of <space> with value` at a raw, 1-based arena cell.
+fn arena_write_at(space: Space, index: rasm::Expr, value: rasm::Expr) -> rasm::Stmt {
+    mk_stmt(
+        "data_replaceitemoflist",
+        vec![index, mk_str(space.list()), value],
+    )
+}
+
 /// `length of <space>`.
 fn arena_length(space: Space) -> rasm::Expr {
     mk_call("data_lengthoflist", vec![mk_str(space.list())])
@@ -1627,14 +1681,16 @@ enum Helper {
     Index,
     /// The whole list as one string.
     Text,
+    /// Return a heap object (header and data chunk) to the free lists.
+    Free,
 }
 
 impl Helper {
     /// How many temporaries the helper's body needs.
     fn temps(self) -> usize {
         match self {
-            Helper::Alloc => 1,
-            Helper::Reserve => 6,
+            Helper::Alloc => 2,
+            Helper::Reserve => 10,
             Helper::Push => 1,
             Helper::Insert => 3,
             Helper::Remove => 2,
@@ -1642,6 +1698,7 @@ impl Helper {
             Helper::Pop => 0,
             Helper::Index => 3,
             Helper::Text => 4,
+            Helper::Free => 2,
         }
     }
 
@@ -1661,6 +1718,7 @@ impl Helper {
             // wants the answer in, and a function call's arguments are
             // positional.
             Helper::Text => &[("letters", ParamKind::Number), ("out", ParamKind::Number)],
+            Helper::Free => &[],
         }
     }
 }
@@ -1677,6 +1735,7 @@ fn helper_name(kind: Helper, space: Space) -> String {
         Helper::Pop => "pop",
         Helper::Index => "index",
         Helper::Text => "text",
+        Helper::Free => "free",
     };
     format!("{}{word}", space.prefix())
 }
@@ -1714,24 +1773,164 @@ fn helper_params(kind: Helper) -> Vec<rasm::Param> {
 /// Every helper is `warp`, so it runs to its end without a screen refresh and
 /// without another script slipping in between two of its blocks. That is what
 /// lets it keep its working cells in the arena: nobody else can be using them.
-fn helper_proc(kind: Helper, space: Space, temps: &[usize]) -> rasm::Item {
+fn helper_proc(kind: Helper, space: Space, temps: &[usize], meta: [usize; 2]) -> rasm::Item {
     let r = |index: usize| temp_read(space, temps[index]);
     let w = |index: usize, value: rasm::Expr| temp_write(space, temps[index], value);
     let len_cell = || handle_cell(space, H_LEN);
     let base = || handle_base(space);
+    let header_head = || read_cell(meta[0], Space::Fixed);
+    let chunk_head = || read_cell(meta[1], Space::Fixed);
     let mut body: Vec<rasm::Stmt> = Vec::new();
     match kind {
         Helper::Alloc => {
-            body.push(w(0, op("operator_add", arena_length(space), mk_num("1"))));
-            body.push(arena_add(space, op("operator_add", r(0), mk_num("3"))));
-            body.push(arena_add(space, mk_num("0")));
-            body.push(arena_add(space, mk_num("0")));
-            body.push(out_write(space, r(0)));
+            // Pop a free header if there is one; otherwise grow the arena by
+            // one three-cell header. A free header keeps the next free header
+            // in H_BASE and carries -1 in H_LEN as the freed marker.
+            body.push(w(0, header_head()));
+            let reuse = vec![
+                w(1, arena_item_at(space, r(0))),
+                write_cell(meta[0], Space::Fixed, r(1)),
+                arena_write_at(space, r(0), mk_num("0")),
+                arena_write_at(space, op("operator_add", r(0), mk_num("1")), mk_num("0")),
+                arena_write_at(space, op("operator_add", r(0), mk_num("2")), mk_num("0")),
+                out_write(space, r(0)),
+            ];
+            let fresh = vec![
+                w(0, op("operator_add", arena_length(space), mk_num("1"))),
+                arena_add(space, op("operator_add", r(0), mk_num("3"))),
+                arena_add(space, mk_num("0")),
+                arena_add(space, mk_num("0")),
+                out_write(space, r(0)),
+            ];
+            body.push(mk_block_else(
+                "control_if_else",
+                vec![op("operator_gt", r(0), mk_num("0"))],
+                reuse,
+                fresh,
+            ));
         }
-        // cap, newcap, oldbase, len, newbase, i
+        // cap, newcap, oldbase, len, newbase, i, prev, cur, next, freecap
         Helper::Reserve => {
             body.push(w(0, handle_cell(space, H_CAP)));
-            let copy = {
+            let copy = if space == Space::Heap {
+                // First reuse a free chunk that is large enough. Chunks keep
+                // their capacity in cell 2 and the next free chunk in cell 1.
+                let search = vec![
+                    w(4, mk_num("0")),
+                    w(6, mk_num("0")),
+                    w(7, chunk_head()),
+                    mk_block(
+                        "control_repeat_until",
+                        vec![op(
+                            "operator_or",
+                            op("operator_equals", r(7), mk_num("0")),
+                            op("operator_gt", r(4), mk_num("0")),
+                        )],
+                        vec![
+                            w(8, arena_item_at(space, r(7))),
+                            w(
+                                9,
+                                arena_item_at(space, op("operator_add", r(7), mk_num("1"))),
+                            ),
+                            mk_block_else(
+                                "control_if_else",
+                                vec![op(
+                                    "operator_gt",
+                                    r(9),
+                                    op("operator_subtract", r(1), mk_num("1")),
+                                )],
+                                vec![
+                                    mk_block_else(
+                                        "control_if_else",
+                                        vec![op("operator_equals", r(6), mk_num("0"))],
+                                        vec![write_cell(meta[1], Space::Fixed, r(8))],
+                                        vec![arena_write_at(space, r(6), r(8))],
+                                    ),
+                                    w(4, r(7)),
+                                    w(1, r(9)),
+                                ],
+                                vec![w(6, r(7)), w(7, r(8))],
+                            ),
+                        ],
+                    ),
+                    mk_block(
+                        "control_if",
+                        vec![op("operator_equals", r(4), mk_num("0"))],
+                        vec![
+                            w(4, op("operator_add", arena_length(space), mk_num("1"))),
+                            mk_block(
+                                "control_repeat",
+                                vec![r(1)],
+                                vec![arena_add(space, mk_str(""))],
+                            ),
+                        ],
+                    ),
+                ];
+                let mut steps = vec![
+                    w(1, op("operator_multiply", r(0), mk_num("2"))),
+                    mk_block(
+                        "control_if",
+                        vec![op("operator_lt", r(1), param("want"))],
+                        vec![w(1, param("want"))],
+                    ),
+                    mk_block(
+                        "control_if",
+                        vec![op("operator_lt", r(1), mk_num("2"))],
+                        vec![w(1, mk_num("2"))],
+                    ),
+                    w(2, base()),
+                    w(3, len_cell()),
+                ];
+                steps.extend(search);
+                steps.extend([
+                    w(5, mk_num("1")),
+                    mk_block(
+                        "control_repeat",
+                        vec![r(3)],
+                        vec![
+                            arena_write_at(
+                                space,
+                                op(
+                                    "operator_add",
+                                    r(4),
+                                    op("operator_subtract", r(5), mk_num("1")),
+                                ),
+                                arena_item_at(
+                                    space,
+                                    op(
+                                        "operator_add",
+                                        r(2),
+                                        op("operator_subtract", r(5), mk_num("1")),
+                                    ),
+                                ),
+                            ),
+                            w(5, op("operator_add", r(5), mk_num("1"))),
+                        ],
+                    ),
+                    // A new chunk was allocated or a larger free chunk was
+                    // taken: hand the old chunk back, keeping its capacity.
+                    mk_block(
+                        "control_if",
+                        vec![op(
+                            "operator_and",
+                            op("operator_gt", r(0), mk_num("0")),
+                            op(
+                                "operator_and",
+                                op("operator_gt", r(2), mk_num("0")),
+                                un("operator_not", op("operator_equals", r(2), r(4))),
+                            ),
+                        )],
+                        vec![
+                            arena_write_at(space, r(2), chunk_head()),
+                            arena_write_at(space, op("operator_add", r(2), mk_num("1")), r(0)),
+                            write_cell(meta[1], Space::Fixed, r(2)),
+                        ],
+                    ),
+                    handle_write(space, H_BASE, r(4)),
+                    handle_write(space, H_CAP, r(1)),
+                ]);
+                steps
+            } else {
                 let one = op(
                     "operator_add",
                     r(4),
@@ -2017,6 +2216,54 @@ fn helper_proc(kind: Helper, space: Space, temps: &[usize]) -> rasm::Item {
                     ),
                     w(0, op("operator_add", r(0), mk_num("1"))),
                 ],
+            ));
+        }
+        // cap, base
+        Helper::Free => {
+            body.push(mk_block(
+                "control_if",
+                vec![op(
+                    "operator_and",
+                    op("operator_gt", handle_param(), mk_num("0")),
+                    un(
+                        "operator_not",
+                        op("operator_gt", handle_param(), arena_length(space)),
+                    ),
+                )],
+                vec![mk_block(
+                    "control_if",
+                    vec![un(
+                        "operator_not",
+                        op("operator_equals", len_cell(), mk_num("-1")),
+                    )],
+                    vec![
+                        w(0, handle_cell(space, H_CAP)),
+                        mk_block(
+                            "control_if",
+                            vec![op("operator_gt", r(0), mk_num("0"))],
+                            vec![
+                                w(1, base()),
+                                mk_block(
+                                    "control_if",
+                                    vec![op("operator_gt", r(1), mk_num("0"))],
+                                    vec![
+                                        arena_write_at(space, r(1), chunk_head()),
+                                        arena_write_at(
+                                            space,
+                                            op("operator_add", r(1), mk_num("1")),
+                                            r(0),
+                                        ),
+                                        write_cell(meta[1], Space::Fixed, r(1)),
+                                    ],
+                                ),
+                            ],
+                        ),
+                        handle_write(space, H_BASE, header_head()),
+                        handle_write(space, H_LEN, mk_num("-1")),
+                        handle_write(space, H_CAP, mk_num("0")),
+                        write_cell(meta[0], Space::Fixed, handle_param()),
+                    ],
+                )],
             ));
         }
     }
@@ -2315,6 +2562,10 @@ struct Local {
     addr: Addr,
     ty: Ty,
     access: Access,
+    /// How many `for`/`while`/`loop` bodies enclosed the declaration. A value
+    /// declared inside a loop is released on every iteration; one declared
+    /// outside survives a `break` or `return`.
+    depth: usize,
 }
 
 /// How a binding may be used. A block-local `let` owns its value; a `&T`
@@ -2325,6 +2576,26 @@ enum Access {
     Own,
     Shared,
     Mutable,
+    Borrowed,
+}
+
+/// An owned block-local binding whose value may hold a heap object.
+///
+/// The binding is released when its lexical block ends, unless ownership was
+/// moved away earlier on the same path.
+#[derive(Clone, Debug)]
+struct DropBinding {
+    cell: usize,
+    addr: Addr,
+    ty: Ty,
+}
+
+/// One lexical scope: the names visible in it and the owned values it must
+/// release when it ends.
+#[derive(Default)]
+struct ScopeFrame {
+    names: HashMap<String, Local>,
+    drops: Vec<DropBinding>,
 }
 
 /// A field of a declared struct, with the cell offset the layout gave it.
@@ -2490,7 +2761,7 @@ struct Unit<'a> {
     emitted: HashSet<String>,
 
     /// The block scopes currently open, innermost last.
-    scopes: Vec<HashMap<String, Local>>,
+    scopes: Vec<ScopeFrame>,
     /// Block-local struct cells whose value has been moved away. Only a
     /// block-local binding owns its frame; a top-level binding is shared state
     /// and can always be copied from.
@@ -2527,6 +2798,11 @@ struct Unit<'a> {
     /// Container names a currently open `for` loop is walking. Mutating one of
     /// them inside the body would invalidate the walk, so lowering rejects it.
     iterating: Vec<String>,
+    /// How many loop bodies are currently open while lowering.
+    loop_depth: usize,
+    /// A `return` expression may move an outer binding because the function
+    /// exits before another loop iteration can observe the move.
+    allow_outer_move: bool,
     /// Which names each function or macro can write, directly or through a
     /// called function. A call inside a `for` body is refused when its effect
     /// reaches the container the loop is walking.
@@ -2577,6 +2853,8 @@ impl<'a> Unit<'a> {
             fn_context: None,
             recursion: HashMap::new(),
             iterating: Vec::new(),
+            loop_depth: 0,
+            allow_outer_move: false,
             fn_effects: HashMap::new(),
         };
         unit.collect()?;
@@ -2678,6 +2956,7 @@ impl<'a> Unit<'a> {
                             addr: Addr::cell(base, Arena::Vms),
                             ty: info.ty,
                             access: Access::Own,
+                            depth: 0,
                         },
                     );
                     for offset in 0..layout.size {
@@ -2718,6 +2997,7 @@ impl<'a> Unit<'a> {
                             addr: Addr::cell(cell, Arena::Vms),
                             ty: info.ty,
                             access: Access::Own,
+                            depth: 0,
                         },
                     );
                     self.bootstrap
@@ -3208,7 +3488,7 @@ impl<'a> Unit<'a> {
             });
             // The tail expression belongs to the body's block scope, so lower
             // it before the bindings introduced by the body go away.
-            self.scopes.push(HashMap::new());
+            self.scopes.push(ScopeFrame::default());
             let built: Result<Vec<rasm::Stmt>> = (|| {
                 for slot in &slots {
                     let Some(offset) = slot.offset else {
@@ -3240,34 +3520,21 @@ impl<'a> Unit<'a> {
                             let hoisted = std::mem::take(&mut self.pre);
                             statements.extend(hoisted);
                             statements.append(&mut writes);
+                            statements.extend(self.drop_all_scopes());
                             statements.push(mk_stmt("control_stop", vec![mk_str("this script")]));
                         }
                         Some(want) if want.is_list() || matches!(want, Ty::Map(..)) => {
-                            let (container, ty) =
-                                self.container_value(tail, &info.source, &info.params)?;
-                            expect(
-                                &Typed {
-                                    expr: mk_num("0"),
-                                    ty,
-                                    span: tail.span(),
-                                },
-                                want,
-                                "the returned value",
-                                &info.source,
-                            )?;
-                            let handle = match container {
-                                Container::Dynamic { handle, .. } => handle,
-                                Container::Vms { handle, .. } => mk_num(handle.to_string()),
-                                Container::Scratch(_) => {
-                                    return Err(Error::new(info.source.error(
-                                        tail.span().pos,
-                                        "a Scratch list cannot be returned",
-                                    )));
-                                }
-                            };
+                            let saved = self.allow_outer_move;
+                            self.allow_outer_move = true;
+                            let lowered =
+                                self.lower_container_value(tail, want, &info.source, &info.params);
+                            self.allow_outer_move = saved;
+                            let value = lowered?;
+                            expect(&value, want, "the returned value", &info.source)?;
                             let hoisted = std::mem::take(&mut self.pre);
                             statements.extend(hoisted);
-                            statements.push(cell_write(cell, handle));
+                            statements.push(cell_write(cell, value.expr));
+                            statements.extend(self.drop_all_scopes());
                             statements.push(mk_stmt("control_stop", vec![mk_str("this script")]));
                         }
                         Some(want) => {
@@ -3276,6 +3543,7 @@ impl<'a> Unit<'a> {
                             let hoisted = std::mem::take(&mut self.pre);
                             statements.extend(hoisted);
                             statements.push(cell_write(cell, value.expr));
+                            statements.extend(self.drop_all_scopes());
                             statements.push(mk_stmt("control_stop", vec![mk_str("this script")]));
                         }
                         None => {
@@ -3286,6 +3554,8 @@ impl<'a> Unit<'a> {
                             ));
                         }
                     }
+                } else if !matches!(body.last(), Some(Stmt::Return(_))) {
+                    statements.extend(self.drop_all_scopes());
                 }
                 Ok(statements)
             })();
@@ -3313,6 +3583,11 @@ impl<'a> Unit<'a> {
         let mut needed: Vec<(Helper, Space)> = self.helpers.iter().copied().collect();
         needed.sort_by_key(|(kind, space)| (format!("{kind:?}"), format!("{space:?}")));
         let mut items = Vec::new();
+        let meta = if needed.is_empty() {
+            [0, 0]
+        } else {
+            self.memory.allocator_meta()
+        };
         for (kind, space) in needed {
             let count = kind.temps();
             let base = match space {
@@ -3320,7 +3595,7 @@ impl<'a> Unit<'a> {
                 Space::Heap => self.alloc_heap_cells(count),
             };
             let temps: Vec<usize> = (0..count).map(|index| base + index).collect();
-            items.push(helper_proc(kind, space, &temps));
+            items.push(helper_proc(kind, space, &temps, meta));
         }
         items
     }
@@ -3768,7 +4043,44 @@ impl<'a> Unit<'a> {
                 self.clone_struct_into(addr.index(), &layout, base, source, value.span())
             }
             Expr::Name(_) | Expr::Field { .. } => {
-                if let Some(local) = self.place_root_local(value) {
+                let owns = self.owns_heap(want);
+                if owns {
+                    let rooted = expr_root_name(value).unwrap_or("value").to_string();
+                    if !matches!(value, Expr::Name(_)) {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    value.span().pos,
+                                    format!("cannot move a struct with heap fields out of `{rooted}`"),
+                                )
+                                .span(value.span().len.max(1))
+                                .note("copy the whole place with `.clone()` instead"),
+                        ));
+                    }
+                    let local = self.place_root_local(value);
+                    let Some(local) = local.filter(|local| local.access == Access::Own) else {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    value.span().pos,
+                                    format!("cannot move out of `{rooted}`"),
+                                )
+                                .span(value.span().len.max(1))
+                                .note("top-level state and borrowed references are shared; call `.clone()` to make an owned copy"),
+                        ));
+                    };
+                    if !self.allow_outer_move && local.depth < self.loop_depth {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    value.span().pos,
+                                    format!("`{rooted}` cannot be moved inside a loop because a later iteration could run again"),
+                                )
+                                .span(value.span().len.max(1))
+                                .note("copy it with `.clone()` inside the loop, or move it after the loop"),
+                        ));
+                    }
+                } else if let Some(local) = self.place_root_local(value) {
                     if local.access != Access::Own {
                         let name = expr_root_name(value).unwrap_or("value").to_string();
                         return Err(Error::new(
@@ -3801,8 +4113,14 @@ impl<'a> Unit<'a> {
                             .span(value.span().len.max(1)),
                     ));
                 }
-                let writes = self.copy_cells(addr.index(), base, layout.size);
+                let mut writes = self.copy_cells(addr.index(), base, layout.size);
                 if let Some(cell) = moved {
+                    // The frame that receives the struct now owns its heap
+                    // fields; clear the source so a drop of this binding is a
+                    // no-op instead of freeing a container through both cells.
+                    for offset in 0..layout.size {
+                        writes.push(cell_write(addr.index() + offset, mk_num("0")));
+                    }
                     self.moved.insert(cell);
                 }
                 Ok(writes)
@@ -3844,6 +4162,9 @@ impl<'a> Unit<'a> {
                 )?;
                 let from = self.ret_base_for(&name, layout.size);
                 stmts.extend(self.copy_cells(from, base, layout.size));
+                for offset in 0..layout.size {
+                    stmts.push(cell_write(from + offset, mk_num("0")));
+                }
                 Ok(stmts)
             }
             _ => Err(Error::new(
@@ -3876,7 +4197,7 @@ impl<'a> Unit<'a> {
                     let sub = self.struct_of(id, source, span)?;
                     out.extend(self.clone_struct_into(src_cell, &sub, dst_cell, source, span)?);
                 }
-                ty if ty.is_list() => {
+                ty if ty.is_list() || matches!(ty, Ty::Map(..)) => {
                     let src = Container::Dynamic {
                         handle: cell_read(src_cell),
                         space: Space::Heap,
@@ -3905,7 +4226,7 @@ impl<'a> Unit<'a> {
         self.scopes
             .iter()
             .rev()
-            .find_map(|scope| scope.get(name))
+            .find_map(|scope| scope.names.get(name))
             .filter(|local| local.access == Access::Own)
             .map(|local| {
                 let Addr::Cell { cell, .. } = local.addr;
@@ -3935,6 +4256,17 @@ impl<'a> Unit<'a> {
                         )
                         .span(span.len.max(1))
                         .note("declare the parameter `&mut` to allow writes through it"),
+                ));
+            }
+            if local.access == Access::Borrowed {
+                return Err(Error::new(
+                    source
+                        .error(
+                            span.pos,
+                            format!("`{name}` is borrowed from the container being walked, so it cannot be changed"),
+                        )
+                        .span(span.len.max(1))
+                        .note("change the collection itself, or copy the element into an owned `let`"),
                 ));
             }
         }
@@ -4019,7 +4351,7 @@ impl<'a> Unit<'a> {
         self.scopes
             .iter()
             .rev()
-            .find_map(|scope| scope.get(name).cloned())
+            .find_map(|scope| scope.names.get(name).cloned())
             .or_else(|| self.base_scope.get(name).cloned())
     }
 
@@ -4028,9 +4360,189 @@ impl<'a> Unit<'a> {
     }
 
     fn bind_with_access(&mut self, name: &str, addr: Addr, ty: Ty, access: Access) {
+        let owns = access == Access::Own && self.owns_heap(ty);
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.to_string(), Local { addr, ty, access });
+            let cell = match &addr {
+                Addr::Cell { cell, .. } => *cell,
+            };
+            if owns {
+                scope.drops.push(DropBinding {
+                    cell,
+                    addr: addr.clone(),
+                    ty,
+                });
+            }
+            scope.names.insert(
+                name.to_string(),
+                Local {
+                    addr,
+                    ty,
+                    access,
+                    depth: self.loop_depth,
+                },
+            );
         }
+    }
+
+    /// Whether an owned value of `ty` holds a heap object that must be freed.
+    fn owns_heap(&self, ty: Ty) -> bool {
+        self.owns_heap_inner(ty, &mut HashSet::new())
+    }
+
+    fn owns_heap_inner(&self, ty: Ty, seen: &mut HashSet<crate::ty::StructId>) -> bool {
+        match ty {
+            Ty::List(_) | Ty::Map(..) => true,
+            Ty::Struct(id) => {
+                if !seen.insert(id) {
+                    return false;
+                }
+                self.structs.get(&id).is_some_and(|info| {
+                    info.fields
+                        .iter()
+                        .any(|field| self.owns_heap_inner(field.ty, seen))
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// Free every owned binding still live in the open scopes, innermost
+    /// first. Return marks the binding consumed and stops before the caller
+    /// emits anything after the `control_stop`.
+    fn drop_all_scopes(&mut self) -> Vec<rasm::Stmt> {
+        let frames: Vec<ScopeFrame> = self
+            .scopes
+            .iter()
+            .rev()
+            .map(|scope| ScopeFrame {
+                names: HashMap::new(),
+                drops: scope.drops.clone(),
+            })
+            .collect();
+        let mut out = Vec::new();
+        for frame in frames {
+            out.extend(self.drop_scope(frame));
+        }
+        out
+    }
+
+    /// Release the owned values of one scope in reverse binding order.
+    ///
+    /// A binding already marked moved had its cells cleared where it was moved
+    /// out, so it has nothing left to release.
+    fn drop_scope(&mut self, frame: ScopeFrame) -> Vec<rasm::Stmt> {
+        let mut out = Vec::new();
+        for binding in frame.drops.into_iter().rev() {
+            if self.moved.contains(&binding.cell) {
+                continue;
+            }
+            self.moved.insert(binding.cell);
+            out.extend(self.drop_addr(&binding.addr, binding.ty));
+            // A runtime drop is idempotent on a cleared cell: the guard in
+            // `drop_container_handle` skips zero. Clearing here also keeps a
+            // stale handle out of cells that outlive this scope.
+            for offset in 0..self.ty_cells(binding.ty) {
+                out.push(cell_write(binding.addr.index() + offset, mk_num("0")));
+            }
+        }
+        out
+    }
+
+    fn ty_cells(&self, ty: Ty) -> usize {
+        match ty {
+            Ty::Struct(id) => self.structs.get(&id).map(|info| info.size).unwrap_or(0),
+            _ => 1,
+        }
+    }
+
+    fn drop_addr(&mut self, addr: &Addr, ty: Ty) -> Vec<rasm::Stmt> {
+        match ty {
+            Ty::List(_) | Ty::Map(..) => self.drop_container_handle(addr.read(), ty),
+            Ty::Struct(id) => {
+                let Some(info) = self.structs.get(&id).cloned() else {
+                    return Vec::new();
+                };
+                let mut out = Vec::new();
+                for field in info.fields.iter().rev() {
+                    if self.owns_heap(field.ty) {
+                        out.extend(self.drop_addr(&addr.offset(field.offset), field.ty));
+                    }
+                }
+                out
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Free one heap container and, first, every heap child it owns.
+    fn drop_container_handle(&mut self, handle: rasm::Expr, ty: Ty) -> Vec<rasm::Stmt> {
+        let container = Container::Dynamic {
+            handle: handle.clone(),
+            space: Space::Heap,
+        };
+        let mut out = self.drop_children(&container, ty);
+        out.push(self.helper_stmt_handle(Helper::Free, handle.clone(), Space::Heap, Vec::new()));
+        // A moved or already-dropped cell holds 0. Reading a handle's header
+        // through index 0 would reach an unrelated arena slot, so release only
+        // a real handle.
+        let guarded = vec![mk_block(
+            "control_if",
+            vec![op("operator_gt", handle, mk_num("0"))],
+            out,
+        )];
+        guarded
+    }
+
+    /// Release one value stored in a container, when that value owns a heap
+    /// container of its own. Scalars and inline structs have no handle to free.
+    fn drop_element_handle(&mut self, handle: rasm::Expr, ty: Ty) -> Vec<rasm::Stmt> {
+        if ty.is_list() || matches!(ty, Ty::Map(..)) {
+            self.drop_container_handle(handle, ty)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Drop the heap children of a container, keeping the container itself.
+    fn drop_children(&mut self, container: &Container, ty: Ty) -> Vec<rasm::Stmt> {
+        let mut out = Vec::new();
+        match ty {
+            Ty::List(element)
+                if (element.is_list() || matches!(element, Ty::Map(..)))
+                    && self.owns_heap(*element) =>
+            {
+                let (index, init) = self.temp_cell(mk_num("1"));
+                out.push(init);
+                let child = self.drop_element_handle(container.read(index.read()), *element);
+                let mut body = child;
+                body.push(index.write(mk_call("operator_add", vec![index.read(), mk_num("1")])));
+                out.push(mk_block(
+                    "control_repeat_until",
+                    vec![op("operator_gt", index.read(), container.length())],
+                    body,
+                ));
+            }
+            Ty::Map(key, value) if self.owns_heap(*key) || self.owns_heap(*value) => {
+                let (index, init) = self.temp_cell(mk_num("1"));
+                out.push(init);
+                let mut body = Vec::new();
+                if (key.is_list() || matches!(key, Ty::Map(..))) && self.owns_heap(*key) {
+                    body.extend(self.drop_element_handle(container.read(index.read()), *key));
+                }
+                if (value.is_list() || matches!(value, Ty::Map(..))) && self.owns_heap(*value) {
+                    let value_at = mk_call("operator_add", vec![index.read(), mk_num("1")]);
+                    body.extend(self.drop_element_handle(container.read(value_at), *value));
+                }
+                body.push(index.write(mk_call("operator_add", vec![index.read(), mk_num("2")])));
+                out.push(mk_block(
+                    "control_repeat_until",
+                    vec![op("operator_gt", index.read(), container.length())],
+                    body,
+                ));
+            }
+            _ => {}
+        }
+        out
     }
 
     /// A statement list that is a block: its `let`s die with the block.
@@ -4044,10 +4556,14 @@ impl<'a> Unit<'a> {
         source: &Rc<Source>,
         params: &[ParamInfo],
     ) -> Result<Vec<rasm::Stmt>> {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(ScopeFrame::default());
         let result = self.stmts(stmts, source, params);
-        self.scopes.pop();
-        result
+        let frame = self.scopes.pop().expect("a block scope was just pushed");
+        let mut out = result?;
+        if !matches!(stmts.last(), Some(Stmt::Return(_))) {
+            out.extend(self.drop_scope(frame));
+        }
+        Ok(out)
     }
 
     /// A `$name` that survived expansion has no value to stand for.
@@ -4421,15 +4937,12 @@ impl<'a> Unit<'a> {
                     return Ok(writes);
                 }
                 let container_ty = match decl.ty {
-                    Some(ty) if ty.is_list() => Some(ty),
+                    Some(ty) if ty.is_list() || matches!(ty, Ty::Map(..)) => Some(ty),
                     None => self.infer_container_ty(&decl.value),
                     _ => None,
                 };
                 if let Some(want) = container_ty {
                     let value = self.lower_container_value(&decl.value, want, source, params)?;
-                    if let Some(cell) = self.block_local_cell(&decl.value) {
-                        self.moved.insert(cell);
-                    }
                     let addr = Addr::cell(self.alloc_body_cell(), self.body_arena());
                     self.bind(&decl.name.name, addr.clone(), want);
                     return Ok(vec![self.init_cell(&addr, value.expr)]);
@@ -4513,7 +5026,9 @@ impl<'a> Unit<'a> {
                                 .note("write `return value;`, or end the body with the value"),
                         ));
                     }
-                    return Ok(vec![mk_stmt("control_stop", vec![mk_str("this script")])]);
+                    let mut out = self.drop_all_scopes();
+                    out.push(mk_stmt("control_stop", vec![mk_str("this script")]));
+                    return Ok(out);
                 };
                 let Some(want) = context.ret else {
                     return Err(Error::new(
@@ -4523,48 +5038,35 @@ impl<'a> Unit<'a> {
                             .note("declare it `-> ty`, or write a bare `return;`"),
                     ));
                 };
-                if let Ty::Struct(id) = want {
-                    let mut writes =
-                        self.struct_into(expr, Ty::Struct(id), context.cell, source, params)?;
-                    writes.push(mk_stmt("control_stop", vec![mk_str("this script")]));
-                    return Ok(writes);
-                }
-                if want.is_list() || matches!(want, Ty::Map(..)) {
-                    let (container, ty) = self.container_value(expr, source, params)?;
-                    expect(
-                        &Typed {
-                            expr: mk_num("0"),
-                            ty,
-                            span: expr.span(),
-                        },
-                        want,
-                        "the returned value",
-                        source,
-                    )?;
-                    let handle = match container {
-                        Container::Dynamic { handle, .. } => handle,
-                        Container::Vms { handle, .. } => mk_num(handle.to_string()),
-                        Container::Scratch(_) => {
-                            return Err(Error::new(
-                                source.error(expr.span().pos, "a Scratch list cannot be returned"),
-                            ));
-                        }
-                    };
-                    if let Some(cell) = self.block_local_cell(expr) {
-                        self.moved.insert(cell);
+                let saved = self.allow_outer_move;
+                self.allow_outer_move = true;
+                let lowered = (|| -> Result<Vec<rasm::Stmt>> {
+                    if let Ty::Struct(id) = want {
+                        let mut writes =
+                            self.struct_into(expr, Ty::Struct(id), context.cell, source, params)?;
+                        writes.extend(self.drop_all_scopes());
+                        writes.push(mk_stmt("control_stop", vec![mk_str("this script")]));
+                        return Ok(writes);
                     }
-                    let hoisted = std::mem::take(&mut self.pre);
-                    let mut out = hoisted;
-                    out.push(cell_write(context.cell, handle));
+                    if want.is_list() || matches!(want, Ty::Map(..)) {
+                        let value = self.lower_container_value(expr, want, source, params)?;
+                        expect(&value, want, "the returned value", source)?;
+                        let hoisted = std::mem::take(&mut self.pre);
+                        let mut out = hoisted;
+                        out.push(cell_write(context.cell, value.expr));
+                        out.extend(self.drop_all_scopes());
+                        out.push(mk_stmt("control_stop", vec![mk_str("this script")]));
+                        return Ok(out);
+                    }
+                    let value = self.expr(expr, source, params)?;
+                    expect(&value, want, "the returned value", source)?;
+                    let mut out = vec![cell_write(context.cell, value.expr)];
+                    out.extend(self.drop_all_scopes());
                     out.push(mk_stmt("control_stop", vec![mk_str("this script")]));
-                    return Ok(out);
-                }
-                let value = self.expr(expr, source, params)?;
-                expect(&value, want, "the returned value", source)?;
-                Ok(vec![
-                    cell_write(context.cell, value.expr),
-                    mk_stmt("control_stop", vec![mk_str("this script")]),
-                ])
+                    Ok(out)
+                })();
+                self.allow_outer_move = saved;
+                lowered
             }
             Stmt::Call(call) => self.call_statement(call, source, params),
             Stmt::If(if_stmt) => {
@@ -4574,12 +5076,22 @@ impl<'a> Unit<'a> {
                 let before = self.moved.clone();
                 let then_branch = self.block_stmts(&if_stmt.then_branch, source, params)?;
                 let then_after = self.moved.clone();
+                let then_diverges = block_diverges(&if_stmt.then_branch);
                 match &if_stmt.else_branch {
                     Some(else_branch) => {
                         self.moved = before.clone();
                         let else_body = self.block_stmts(else_branch, source, params)?;
                         let else_after = self.moved.clone();
-                        self.moved = then_after.intersection(&else_after).copied().collect();
+                        let else_diverges = block_diverges(else_branch);
+                        // A branch that returns cannot reach the code after the
+                        // `if`. Among the branches that can, a value moved on
+                        // any one of them is moved before the join.
+                        self.moved = match (then_diverges, else_diverges) {
+                            (false, false) => then_after.union(&else_after).copied().collect(),
+                            (false, true) => then_after,
+                            (true, false) => else_after,
+                            (true, true) => then_after.union(&else_after).copied().collect(),
+                        };
                         head.push(mk_block_else(
                             "control_if_else",
                             vec![cond.expr],
@@ -4588,7 +5100,11 @@ impl<'a> Unit<'a> {
                         ));
                     }
                     None => {
-                        self.moved = then_after.intersection(&before).copied().collect();
+                        self.moved = if then_diverges {
+                            before
+                        } else {
+                            then_after.union(&before).copied().collect()
+                        };
                         head.push(mk_block("control_if", vec![cond.expr], then_branch));
                     }
                 }
@@ -4625,7 +5141,10 @@ impl<'a> Unit<'a> {
                     }
                 };
                 let before = self.moved.clone();
-                let mut body = self.block_stmts(&loop_stmt.body, source, params)?;
+                self.loop_depth += 1;
+                let lowered = self.block_stmts(&loop_stmt.body, source, params);
+                self.loop_depth -= 1;
+                let mut body = lowered?;
                 self.moved = before;
                 body.extend(retest);
                 head.push(mk_block(opcode, args, body));
@@ -4776,7 +5295,9 @@ impl<'a> Unit<'a> {
                 let body = self.block_stmts(&arm.body, source, params)?;
                 let after = self.moved.clone();
                 self.moved = before;
-                arm_states.push(after);
+                if !block_diverges(&arm.body) {
+                    arm_states.push(after);
+                }
                 body
             }
             None => {
@@ -4811,7 +5332,9 @@ impl<'a> Unit<'a> {
             let body = self.block_stmts(&arm.body, source, params)?;
             let after = self.moved.clone();
             self.moved = before;
-            arm_states.push(after);
+            if !block_diverges(&arm.body) {
+                arm_states.push(after);
+            }
             let test = mk_call(
                 "operator_equals",
                 vec![compare.clone(), literal_expr(&value)],
@@ -4820,7 +5343,7 @@ impl<'a> Unit<'a> {
         }
         self.moved = arm_states
             .into_iter()
-            .reduce(|state, arm| state.intersection(&arm).copied().collect())
+            .reduce(|state, arm| state.union(&arm).copied().collect())
             .unwrap_or_else(|| self.moved.clone());
         head.extend(tail);
         Ok(head)
@@ -4889,7 +5412,25 @@ impl<'a> Unit<'a> {
                     )));
                 }
                 self.reject_iterated_call(&name, call.span, source)?;
-                return self.fn_call_value(&name, &info, &call.args, call.span, source, params);
+                let mut setup =
+                    self.fn_call_value(&name, &info, &call.args, call.span, source, params)?;
+                // A call in statement position discards its result. Owning
+                // results own heap storage, so release that storage here as a
+                // `let` binding would at the end of its scope. Scalars and
+                // inline structs have nothing to release.
+                match info.ret {
+                    Some(ret) if ret.is_list() || matches!(ret, Ty::Map(..)) => {
+                        let cell = self.ret_cell_for(&name);
+                        setup.extend(self.drop_container_handle(cell_read(cell), ret));
+                    }
+                    Some(ret @ Ty::Struct(_)) if self.owns_heap(ret) => {
+                        let size = self.frame_size(ret, source, call.span)?;
+                        let base = self.ret_base_for(&name, size);
+                        setup.extend(self.drop_addr(&Addr::cell(base, Arena::Vms), ret));
+                    }
+                    _ => {}
+                }
+                return Ok(setup);
             }
             self.reject_value_call(&name, call.callee.span, source)?;
         }
@@ -4990,6 +5531,7 @@ impl<'a> Unit<'a> {
         let mut operands: Vec<rasm::Expr> = Vec::new();
         let mut copy_back: Vec<(usize, usize, usize)> = Vec::new();
         let mut copy_back_containers: Vec<(rasm::Expr, Container, Ty)> = Vec::new();
+        let mut borrowed_temps: Vec<rasm::Expr> = Vec::new();
         for (index, (slot, arg)) in slots.iter().zip(call_args).enumerate() {
             if let Some(offset) = slot.offset {
                 let target = frame_base + offset;
@@ -5008,14 +5550,15 @@ impl<'a> Unit<'a> {
                     } else {
                         let (handle, fixed) =
                             self.container_arg(arg, slot.param.ty, source, params, false)?;
-                        if slot.param.mode != ast::ParamMode::Shared {
-                            if let Some(container) = fixed {
+                        if let Some(container) = fixed {
+                            if slot.param.mode != ast::ParamMode::Shared {
                                 copy_back_containers.push((
                                     handle.clone(),
                                     container,
                                     slot.param.ty,
                                 ));
                             }
+                            borrowed_temps.push(handle.clone());
                         }
                         vec![cell_write(target, handle)]
                     }
@@ -5058,6 +5601,9 @@ impl<'a> Unit<'a> {
         for (handle, original, ty) in copy_back_containers {
             self.container_copy_back(&handle, &original, ty, &mut setup);
         }
+        for handle in borrowed_temps {
+            setup.push(self.helper_stmt_handle(Helper::Free, handle, Space::Heap, Vec::new()));
+        }
         Ok(setup)
     }
 
@@ -5072,7 +5618,18 @@ impl<'a> Unit<'a> {
         params: &[ParamInfo],
         consume: bool,
     ) -> Result<(rasm::Expr, Option<Container>)> {
-        let (container, ty) = self.container_value(arg, source, params)?;
+        let (container, ty) = if consume {
+            let lowered = self.lower_container_value(arg, want, source, params)?;
+            (
+                Container::Dynamic {
+                    handle: lowered.expr,
+                    space: Space::Heap,
+                },
+                want,
+            )
+        } else {
+            self.container_value(arg, source, params)?
+        };
         if ty != want {
             return Err(Error::new(
                 source
@@ -5082,11 +5639,6 @@ impl<'a> Unit<'a> {
                     )
                     .span(arg.span().len.max(1)),
             ));
-        }
-        if consume {
-            if let Some(cell) = self.block_local_cell(arg) {
-                self.moved.insert(cell);
-            }
         }
         match container {
             Container::Dynamic { handle, .. } => Ok((handle, None)),
@@ -5098,6 +5650,23 @@ impl<'a> Unit<'a> {
                 handle,
                 space: Space::Fixed,
             } => {
+                let nested_children = match want {
+                    Ty::List(element) => self.owns_heap(*element),
+                    Ty::Map(key, value) => self.owns_heap(*key) || self.owns_heap(*value),
+                    _ => false,
+                };
+                if nested_children {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                arg.span().pos,
+                                "a top-level container with nested containers cannot be borrowed",
+                            )
+                            .span(arg.span().len.max(1))
+                            .note("its elements are shared roots, so a borrowed copy would alias their owners")
+                            .note("make an owned block-local clone with `.clone()` and pass that"),
+                    ));
+                }
                 let original = Container::Vms {
                     handle,
                     space: Space::Fixed,
@@ -5113,10 +5682,7 @@ impl<'a> Unit<'a> {
                     self.container_push(&copy, original.read(cursor.read())),
                     cursor.write(mk_call("operator_add", vec![cursor.read(), mk_num("1")])),
                 ];
-                let done = mk_call(
-                    "operator_not",
-                    vec![mk_call("operator_gt", vec![cursor.read(), length.read()])],
-                );
+                let done = mk_call("operator_gt", vec![cursor.read(), length.read()]);
                 self.pre.push(length_init);
                 self.pre.push(cursor_init);
                 self.pre
@@ -5138,11 +5704,11 @@ impl<'a> Unit<'a> {
         ty: Ty,
         out: &mut Vec<rasm::Stmt>,
     ) {
-        let _ = ty;
         let source = Container::Dynamic {
             handle: handle.clone(),
             space: Space::Heap,
         };
+        out.extend(self.drop_children(original, ty));
         out.push(self.container_clear(original));
         let (length, length_init) = self.temp_cell(source.length());
         let (cursor, cursor_init) = self.temp_cell(mk_num("1"));
@@ -5150,10 +5716,7 @@ impl<'a> Unit<'a> {
             self.container_push(original, source.read(cursor.read())),
             cursor.write(mk_call("operator_add", vec![cursor.read(), mk_num("1")])),
         ];
-        let done = mk_call(
-            "operator_not",
-            vec![mk_call("operator_gt", vec![cursor.read(), length.read()])],
-        );
+        let done = mk_call("operator_gt", vec![cursor.read(), length.read()]);
         out.push(length_init);
         out.push(cursor_init);
         out.push(mk_block("control_repeat_until", vec![done], body));
@@ -5275,7 +5838,7 @@ impl<'a> Unit<'a> {
                             .scopes
                             .iter()
                             .rev()
-                            .any(|scope| scope.contains_key(&root_name))
+                            .any(|scope| scope.names.contains_key(&root_name))
                     {
                         if state.moved {
                             return Err(Error::new(
@@ -7184,46 +7747,28 @@ impl<'a> Unit<'a> {
         self.reject_unsubstituted(&name, target.name.span, source)?;
         self.reject_shared_write(&name, target.name.span, source)?;
         self.reject_iterated_write(&name, target.name.span, source)?;
-        let (container, ty) = self.container_value(rhs, source, params)?;
-        expect(
-            &Typed {
-                expr: mk_num("0"),
-                ty,
-                span: rhs.span(),
-            },
-            want,
-            &format!("`{name}`"),
-            source,
-        )?;
-        let handle = match container {
-            Container::Dynamic { handle, .. } => handle,
-            Container::Vms {
-                handle,
-                space: Space::Heap,
-            } => mk_num(handle.to_string()),
-            Container::Vms {
-                space: Space::Fixed,
-                ..
-            }
-            | Container::Scratch(_) => {
-                return Err(Error::new(
-                    source
-                        .error(
-                            rhs.span().pos,
-                            "this fixed list or map cannot be assigned as a value",
-                        )
-                        .span(rhs.span().len.max(1)),
-                ));
-            }
-        };
-        if let Some(cell) = self.block_local_cell(rhs) {
-            self.moved.insert(cell);
-        }
+        let value = self.lower_container_value(rhs, want, source, params)?;
+        expect(&value, want, &format!("`{name}`"), source)?;
+        let handle = value.expr;
         let mut out = std::mem::take(&mut self.pre);
         match target.path.as_slice() {
             [] => {
                 if let Some(binding) = self.lookup_scope(&name) {
+                    if binding.access != Access::Own {
+                        return Err(Error::new(
+                            source
+                                .error(
+                                    target.name.span.pos,
+                                    format!("`{name}` is a reference parameter, so its binding cannot be reassigned"),
+                                )
+                                .span(target.name.span.len.max(1))
+                                .note("change the list or map through methods, or pass an owned value to the function"),
+                        ));
+                    }
+                    let Addr::Cell { cell, .. } = binding.addr;
+                    out.extend(self.drop_addr(&binding.addr, want));
                     out.push(binding.addr.write(handle));
+                    self.moved.remove(&cell);
                     Ok(out)
                 } else if self.globals.var(&name).is_some() {
                     Err(Error::new(
@@ -7261,6 +7806,13 @@ impl<'a> Unit<'a> {
                     source,
                 )?;
                 let (slot, mut writes) = self.list_item_write(&parent, index, source, params)?;
+                out.append(&mut self.pre);
+                out.append(&mut writes);
+                if self.owns_heap(*element) {
+                    let (old, old_init) = self.temp_cell(parent.read(slot.clone()));
+                    out.push(old_init);
+                    out.extend(self.drop_container_handle(old.read(), *element));
+                }
                 writes.push(parent.write(slot, handle));
                 out.extend(writes);
                 Ok(out)
@@ -7278,6 +7830,8 @@ impl<'a> Unit<'a> {
                     &format!("`{name}`"),
                     source,
                 )?;
+                out.append(&mut self.pre);
+                out.extend(self.drop_addr(&addr, want));
                 out.push(addr.write(handle));
                 Ok(out)
             }
@@ -7380,7 +7934,7 @@ impl<'a> Unit<'a> {
                 return Err(error);
             }
         }
-        self.scopes.push(HashMap::new());
+        self.scopes.push(ScopeFrame::default());
         let result = self.lower_for(loop_stmt, source, params);
         self.scopes.pop();
         result
@@ -7419,7 +7973,10 @@ impl<'a> Unit<'a> {
 
                 let before = self.moved.clone();
                 let mut body = vec![slot.write(counter.read())];
-                body.extend(self.block_stmts(&loop_stmt.body, source, params)?);
+                self.loop_depth += 1;
+                let lowered_body = self.block_stmts(&loop_stmt.body, source, params);
+                self.loop_depth -= 1;
+                body.extend(lowered_body?);
                 self.moved = before;
                 body.push(
                     counter.write(mk_call("operator_add", vec![counter.read(), mk_num("1")])),
@@ -7450,11 +8007,18 @@ impl<'a> Unit<'a> {
                     (Ty::List(element), [var]) => {
                         let cursor = Addr::cell(self.alloc_body_cell(), self.body_arena());
                         let slot = Addr::cell(self.alloc_body_cell(), self.body_arena());
-                        self.bind(&var.name, slot.clone(), **element);
+                        let access = if element.is_list() || element.is_place() {
+                            Access::Borrowed
+                        } else {
+                            Access::Own
+                        };
+                        self.bind_with_access(&var.name, slot.clone(), **element, access);
 
                         let before = self.moved.clone();
                         self.iterating.push(name);
+                        self.loop_depth += 1;
                         let lowered = self.block_stmts(&loop_stmt.body, source, params);
+                        self.loop_depth -= 1;
                         self.iterating.pop();
                         let mut user_body = lowered?;
                         self.moved = before;
@@ -7469,11 +8033,8 @@ impl<'a> Unit<'a> {
                             vec![cursor.read(), mk_num("1")],
                         )));
                         let done = mk_call(
-                            "operator_not",
-                            vec![mk_call(
-                                "operator_gt",
-                                vec![cursor.read(), container.length()],
-                            )],
+                            "operator_gt",
+                            vec![cursor.read(), container.length()],
                         );
                         Ok(vec![
                             cursor.write(mk_num("1")),
@@ -7485,12 +8046,23 @@ impl<'a> Unit<'a> {
                         let cursor = Addr::cell(self.alloc_body_cell(), self.body_arena());
                         let key_slot = Addr::cell(self.alloc_body_cell(), self.body_arena());
                         let value_slot = Addr::cell(self.alloc_body_cell(), self.body_arena());
-                        self.bind(&key_var.name, key_slot.clone(), **key);
-                        self.bind(&value_var.name, value_slot.clone(), **value);
+                        for (var, slot, ty) in [
+                            (key_var, &key_slot, **key),
+                            (value_var, &value_slot, **value),
+                        ] {
+                            let access = if ty.is_list() || ty.is_place() {
+                                Access::Borrowed
+                            } else {
+                                Access::Own
+                            };
+                            self.bind_with_access(&var.name, slot.clone(), ty, access);
+                        }
 
                         let before = self.moved.clone();
                         self.iterating.push(name);
+                        self.loop_depth += 1;
                         let lowered = self.block_stmts(&loop_stmt.body, source, params);
+                        self.loop_depth -= 1;
                         self.iterating.pop();
                         let mut user_body = lowered?;
                         self.moved = before;
@@ -7515,11 +8087,8 @@ impl<'a> Unit<'a> {
                             vec![cursor.read(), mk_num("2")],
                         )));
                         let done = mk_call(
-                            "operator_not",
-                            vec![mk_call(
-                                "operator_gt",
-                                vec![cursor.read(), container.length()],
-                            )],
+                            "operator_gt",
+                            vec![cursor.read(), container.length()],
                         );
                         Ok(vec![
                             cursor.write(mk_num("1")),
@@ -7645,6 +8214,30 @@ impl<'a> Unit<'a> {
 
     /// The declared list or map a method receiver names, and where it lives.
     fn receiver(&mut self, expr: &Expr, source: &Rc<Source>) -> Result<(String, Container, Ty)> {
+        // A container method borrows a container that already has an owner.
+        // A fresh call result, literal or clone has no binding whose scope can
+        // release it after the method finishes, so reject it instead of
+        // leaking its heap cells.
+        let temporary = matches!(expr, Expr::Call(_) | Expr::List { .. } | Expr::Map { .. })
+            || matches!(
+                expr,
+                Expr::Method { name, .. } if name.name == "clone"
+            );
+        if temporary {
+            return Err(Error::new(
+                source
+                    .error(
+                        expr.span().pos,
+                        format!(
+                            "`{}` is a temporary list or map",
+                            describe_expr(expr)
+                        ),
+                    )
+                    .span(expr.span().len.max(1))
+                    .note("bind it with `let` before calling a method on it, so its storage is released")
+                    .note("methods borrow a container that has an owner"),
+            ));
+        }
         let (container, ty) = self.container_value(expr, source, &[])?;
         let name = match expr {
             Expr::Name(path) if path.is_single() => path.last().name.clone(),
@@ -7665,11 +8258,7 @@ impl<'a> Unit<'a> {
         if want.is_list() || matches!(want, Ty::Map(..)) {
             let lowered = self.lower_container_value(expr, want, source, params)?;
             expect(&lowered, want, what, source)?;
-            let handle = lowered.expr;
-            if let Some(cell) = self.block_local_cell(expr) {
-                self.moved.insert(cell);
-            }
-            return Ok(handle);
+            return Ok(lowered.expr);
         }
         let value = self.expr(expr, source, params)?;
         expect(&value, want, what, source)?;
@@ -7821,6 +8410,14 @@ impl<'a> Unit<'a> {
                 args,
                 span,
             } => {
+                if name.name == "clone" && args.is_empty() {
+                    return Err(Error::new(
+                        source
+                            .error(expr.span().pos, "a cloned container is a temporary value")
+                            .span(expr.span().len.max(1))
+                            .note("bind it with `let` before using it as a place or receiver"),
+                    ));
+                }
                 let value = self.method_expr(expr, receiver, name, args, source, params)?;
                 if !value.ty.is_list() {
                     return Err(Error::new(
@@ -7844,48 +8441,24 @@ impl<'a> Unit<'a> {
                     value.ty,
                 ))
             }
-            Expr::Call(_) => {
-                let value = self.expr(expr, source, params)?;
-                if !value.ty.is_list() {
-                    return Err(Error::new(
-                        source
-                            .error(
-                                expr.span().pos,
-                                format!(
-                                    "`{}` is `{}`, not a list or map",
-                                    describe_expr(expr),
-                                    value.ty.name()
-                                ),
-                            )
-                            .span(expr.span().len.max(1)),
-                    ));
-                }
-                Ok((
-                    Container::Dynamic {
-                        handle: value.expr,
-                        space: Space::Heap,
-                    },
-                    value.ty,
-                ))
-            }
-            Expr::List { .. } | Expr::Map { .. } => {
-                let Some(ty) = self.infer_container_ty(expr) else {
-                    return Err(Error::new(
-                        source
-                            .error(expr.span().pos, "a list literal needs a known element type")
-                            .span(expr.span().len.max(1))
-                            .note("write a type, such as `let xs: list<num> = [];`"),
-                    ));
-                };
-                let value = self.lower_container_value(expr, ty, source, params)?;
-                Ok((
-                    Container::Dynamic {
-                        handle: value.expr,
-                        space: Space::Heap,
-                    },
-                    ty,
-                ))
-            }
+            Expr::Call(_) => Err(Error::new(
+                source
+                    .error(
+                        expr.span().pos,
+                        "a container returned by a call is a temporary value",
+                    )
+                    .span(expr.span().len.max(1))
+                    .note("bind it with `let` before using it as a place or receiver"),
+            )),
+            Expr::List { .. } | Expr::Map { .. } => Err(Error::new(
+                source
+                    .error(
+                        expr.span().pos,
+                        "a list or map literal is a temporary value",
+                    )
+                    .span(expr.span().len.max(1))
+                    .note("bind it with `let` before using it as a place or receiver"),
+            )),
             _ => Err(Error::new(
                 source
                     .error(
@@ -8031,37 +8604,93 @@ impl<'a> Unit<'a> {
                     span: *span,
                 })
             }
+            Expr::Call(_) => {
+                let value = self.expr(expr, source, params)?;
+                expect(&value, want, "a container value", source)?;
+                Ok(value)
+            }
+            Expr::Method { name, args, .. } if name.name == "clone" && args.is_empty() => {
+                let value = self.expr(expr, source, params)?;
+                expect(&value, want, "a container value", source)?;
+                Ok(value)
+            }
             _ => {
-                let (container, ty) = self.container_value(expr, source, params)?;
+                let (_, ty) = self.container_value(expr, source, params)?;
                 let checked = Typed {
                     expr: mk_num("0"),
                     ty,
                     span: expr.span(),
                 };
                 expect(&checked, want, "a container value", source)?;
-                let handle = match container {
-                    Container::Dynamic { handle, .. } => handle,
-                    Container::Vms {
-                        handle,
-                        space: Space::Heap,
-                    } => mk_num(handle.to_string()),
-                    Container::Scratch(_)
-                    | Container::Vms {
-                        space: Space::Fixed,
-                        ..
-                    } => {
-                        return Err(Error::new(
-                            source
-                                .error(
-                                    expr.span().pos,
-                                    "this fixed container cannot be copied into a local binding",
-                                )
-                                .span(expr.span().len.max(1)),
-                        ));
-                    }
+                let Expr::Name(path) = expr else {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                expr.span().pos,
+                                "this container is a borrowed place, not an owned value",
+                            )
+                            .span(expr.span().len.max(1))
+                            .note("copy it with `.clone()` to take ownership"),
+                    ));
                 };
+                if !path.is_single() {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                expr.span().pos,
+                                "a qualified name is not an owned container",
+                            )
+                            .span(expr.span().len.max(1)),
+                    ));
+                }
+                let name = path.last().name.clone();
+                let Some(local) = self.lookup_scope(&name) else {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                expr.span().pos,
+                                format!(
+                                    "`{name}` is shared top-level state, so it cannot be moved"
+                                ),
+                            )
+                            .span(expr.span().len.max(1))
+                            .note("call `.clone()` to make an owned local copy"),
+                    ));
+                };
+                if local.access != Access::Own {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                expr.span().pos,
+                                format!("cannot move out of `{name}`, which is borrowed"),
+                            )
+                            .span(expr.span().len.max(1))
+                            .note("a `&T`, `&mut T` or loop binding is borrowed; call `.clone()` to make an owned copy"),
+                    ));
+                }
+                if !self.allow_outer_move && local.depth < self.loop_depth {
+                    return Err(Error::new(
+                        source
+                            .error(
+                                expr.span().pos,
+                                format!("`{name}` cannot be moved inside a loop because a later iteration could run again"),
+                            )
+                            .span(expr.span().len.max(1))
+                            .note("copy it with `.clone()` inside the loop, or move it after the loop"),
+                    ));
+                }
+                let Addr::Cell { cell, .. } = local.addr;
+                let source_addr = local.addr;
+                // Move through a temporary and clear the source before the
+                // destination is written. Scope cells outlive their scope and
+                // may be visited by another drop, so the old handle must not
+                // stay behind to alias a container that has been freed.
+                let (temp, init) = self.temp_cell(source_addr.read());
+                self.pre.push(init);
+                self.pre.push(source_addr.write(mk_num("0")));
+                self.moved.insert(cell);
                 Ok(Typed {
-                    expr: handle,
+                    expr: temp.read(),
                     ty: want,
                     span: expr.span(),
                 })
@@ -8119,17 +8748,57 @@ impl<'a> Unit<'a> {
                 let index = self.scratch_index(index.expr);
                 Ok(vec![self.container_insert(&container, index, value)])
             }
-            (Ty::List(_), "remove") if stmt.args.len() == 1 => {
+            (Ty::List(element), "remove") if stmt.args.len() == 1 => {
                 let index = arg(0, self)?;
                 expect(&index, Ty::Num, "the position", source)?;
                 let index = self.scratch_index(index.expr);
-                Ok(vec![self.container_remove(&container, index)])
+                if self.owns_heap(*element) && (element.is_list() || matches!(element, Ty::Map(..)))
+                {
+                    let (at, at_init) = self.temp_cell(index);
+                    let valid = op(
+                        "operator_and",
+                        op("operator_gt", at.read(), mk_num("0")),
+                        un(
+                            "operator_not",
+                            op("operator_gt", at.read(), container.length()),
+                        ),
+                    );
+                    let drop = self.drop_element_handle(container.read(at.read()), *element);
+                    Ok(vec![
+                        at_init,
+                        mk_block("control_if", vec![valid], drop),
+                        self.container_remove(&container, at.read()),
+                    ])
+                } else {
+                    Ok(vec![self.container_remove(&container, index)])
+                }
             }
-            (Ty::List(_), "clear") if stmt.args.is_empty() => {
-                Ok(vec![self.container_clear(&container)])
+            (Ty::List(element), "clear") if stmt.args.is_empty() => {
+                if self.owns_heap(*element) && (element.is_list() || matches!(element, Ty::Map(..)))
+                {
+                    let mut out = self.drop_children(&container, ty);
+                    out.push(self.container_clear(&container));
+                    Ok(out)
+                } else {
+                    Ok(vec![self.container_clear(&container)])
+                }
             }
-            (Ty::List(_), "pop") if stmt.args.is_empty() => {
-                Ok(vec![self.container_pop(&container)])
+            (Ty::List(element), "pop") if stmt.args.is_empty() => {
+                if self.owns_heap(*element) && (element.is_list() || matches!(element, Ty::Map(..)))
+                {
+                    let len = container.length();
+                    let drop = self.drop_element_handle(container.read(len.clone()), *element);
+                    Ok(vec![
+                        mk_block(
+                            "control_if",
+                            vec![op("operator_gt", len, mk_num("0"))],
+                            drop,
+                        ),
+                        self.container_pop(&container),
+                    ])
+                } else {
+                    Ok(vec![self.container_pop(&container)])
+                }
             }
             (Ty::List(element), "set") if stmt.args.len() == 2 => {
                 let index = arg(0, self)?;
@@ -8137,7 +8806,26 @@ impl<'a> Unit<'a> {
                 let value =
                     self.element_value(&stmt.args[1], *element, "the new value", source, params)?;
                 let index = self.scratch_index(index.expr);
-                Ok(vec![container.write(index, value)])
+                if self.owns_heap(*element) && (element.is_list() || matches!(element, Ty::Map(..)))
+                {
+                    let (at, at_init) = self.temp_cell(index);
+                    let valid = op(
+                        "operator_and",
+                        op("operator_gt", at.read(), mk_num("0")),
+                        un(
+                            "operator_not",
+                            op("operator_gt", at.read(), container.length()),
+                        ),
+                    );
+                    let drop = self.drop_element_handle(container.read(at.read()), *element);
+                    Ok(vec![
+                        at_init,
+                        mk_block("control_if", vec![valid], drop),
+                        container.write(at.read(), value),
+                    ])
+                } else {
+                    Ok(vec![container.write(index, value)])
+                }
             }
             (Ty::List(_), "reverse") if stmt.args.is_empty() => {
                 let (front, front_init) = self.temp_cell(mk_num("1"));
@@ -8161,7 +8849,7 @@ impl<'a> Unit<'a> {
                     mk_block("control_repeat_until", vec![done], body),
                 ])
             }
-            (Ty::List(_), "extend") if stmt.args.len() == 1 => {
+            (Ty::List(element), "extend") if stmt.args.len() == 1 => {
                 let (other_name, other, other_ty) = self.receiver(&stmt.args[0], source)?;
                 if other_ty != ty {
                     return Err(Error::new(
@@ -8189,34 +8877,76 @@ impl<'a> Unit<'a> {
                     ));
                 }
                 let (cursor, cursor_init) = self.temp_cell(mk_num("1"));
-                let mut body = vec![self.container_push(&container, other.read(cursor.read()))];
+                let mut body = Vec::new();
+                if self.owns_heap(*element) && (element.is_list() || matches!(element, Ty::Map(..)))
+                {
+                    let src_child = Container::Dynamic {
+                        handle: other.read(cursor.read()),
+                        space: Space::Heap,
+                    };
+                    let mark = self.pre.len();
+                    let fresh = self.fresh_container();
+                    body.extend(self.pre.split_off(mark));
+                    let dst = Container::Dynamic {
+                        handle: fresh.clone(),
+                        space: Space::Heap,
+                    };
+                    self.clone_container_into(&src_child, *element, &dst, source, &mut body)?;
+                    body.push(self.container_push(&container, fresh));
+                } else {
+                    body.push(self.container_push(&container, other.read(cursor.read())));
+                }
                 body.push(cursor.write(mk_call("operator_add", vec![cursor.read(), mk_num("1")])));
-                let done = mk_call(
-                    "operator_not",
-                    vec![mk_call("operator_gt", vec![cursor.read(), other.length()])],
-                );
+                let done = mk_call("operator_gt", vec![cursor.read(), other.length()]);
                 Ok(vec![
                     cursor_init,
                     mk_block("control_repeat_until", vec![done], body),
                 ])
             }
-            (Ty::Map(..), "clear") if stmt.args.is_empty() => {
-                Ok(vec![self.container_clear(&container)])
+            (Ty::Map(key, value), "clear") if stmt.args.is_empty() => {
+                let nested = ((key.is_list() || matches!(key, Ty::Map(..)))
+                    && self.owns_heap(*key))
+                    || ((value.is_list() || matches!(value, Ty::Map(..)))
+                        && self.owns_heap(*value));
+                if nested {
+                    let mut out = self.drop_children(&container, ty);
+                    out.push(self.container_clear(&container));
+                    Ok(out)
+                } else {
+                    Ok(vec![self.container_clear(&container)])
+                }
             }
             (Ty::Map(key, value), "set") if stmt.args.len() == 2 => {
-                let k = arg(0, self)?;
-                expect(&k, *key, "the key", source)?;
-                let v = arg(1, self)?;
-                expect(&v, *value, "the value", source)?;
+                let k = if self.owns_heap(*key) && (key.is_list() || matches!(key, Ty::Map(..))) {
+                    self.element_value(&stmt.args[0], *key, "the key", source, params)?
+                } else {
+                    let k = arg(0, self)?;
+                    expect(&k, *key, "the key", source)?;
+                    k.expr
+                };
+                let v = if self.owns_heap(*value)
+                    && (value.is_list() || matches!(value, Ty::Map(..)))
+                {
+                    self.element_value(&stmt.args[1], *value, "the value", source, params)?
+                } else {
+                    let v = arg(1, self)?;
+                    expect(&v, *value, "the value", source)?;
+                    v.expr
+                };
                 // Where the key is, once: the test and the write both need it.
-                let found = self.container_index(&container, k.expr.clone());
-                let yes = vec![container.write(
-                    mk_call("operator_add", vec![found.clone(), mk_num("1")]),
-                    v.expr.clone(),
-                )];
+                let found = self.container_index(&container, k.clone());
+                let value_at = mk_call("operator_add", vec![found.clone(), mk_num("1")]);
+                let mut yes = if self.owns_heap(*value)
+                    && (value.is_list() || matches!(value, Ty::Map(..)))
+                {
+                    self.drop_element_handle(container.read(value_at.clone()), *value)
+                } else {
+                    Vec::new()
+                };
+                yes.push(container.write(value_at, v.clone()));
                 let no = vec![
-                    self.container_push(&container, k.expr),
-                    self.container_push(&container, v.expr),
+                    self.container_push(&container, k),
+                    self.container_push(&container, v),
                 ];
                 Ok(vec![mk_block_else(
                     "control_if_else",
@@ -8225,16 +8955,27 @@ impl<'a> Unit<'a> {
                     no,
                 )])
             }
-            (Ty::Map(key, _), "remove") if stmt.args.len() == 1 => {
-                let k = arg(0, self)?;
-                expect(&k, *key, "the key", source)?;
-                let found = self.container_index(&container, k.expr);
+            (Ty::Map(key, value), "remove") if stmt.args.len() == 1 => {
+                let k = if self.owns_heap(*key) && (key.is_list() || matches!(key, Ty::Map(..))) {
+                    self.element_value(&stmt.args[0], *key, "the key", source, params)?
+                } else {
+                    let k = arg(0, self)?;
+                    expect(&k, *key, "the key", source)?;
+                    k.expr
+                };
+                let found = self.container_index(&container, k);
                 // The value follows its key, so deleting the key twice removes
                 // the pair.
-                let yes = vec![
-                    self.container_remove(&container, found.clone()),
-                    self.container_remove(&container, found.clone()),
-                ];
+                let mut yes = Vec::new();
+                if self.owns_heap(*key) && (key.is_list() || matches!(key, Ty::Map(..))) {
+                    yes.extend(self.drop_element_handle(container.read(found.clone()), *key));
+                }
+                if self.owns_heap(*value) && (value.is_list() || matches!(value, Ty::Map(..))) {
+                    let value_at = mk_call("operator_add", vec![found.clone(), mk_num("1")]);
+                    yes.extend(self.drop_element_handle(container.read(value_at), *value));
+                }
+                yes.push(self.container_remove(&container, found.clone()));
+                yes.push(self.container_remove(&container, found.clone()));
                 Ok(vec![mk_block(
                     "control_if",
                     vec![mk_call("operator_gt", vec![found, mk_num("0")])],
@@ -8490,7 +9231,19 @@ impl<'a> Unit<'a> {
             }
             Ty::Map(key, value_ty) => {
                 let key_read = if key.is_list() || matches!(*key, Ty::Map(..)) {
-                    src.read(cursor.read())
+                    let src_child = Container::Dynamic {
+                        handle: src.read(cursor.read()),
+                        space: Space::Heap,
+                    };
+                    let mark = self.pre.len();
+                    let fresh = self.fresh_container();
+                    body.extend(self.pre.split_off(mark));
+                    let child = Container::Dynamic {
+                        handle: fresh.clone(),
+                        space: Space::Heap,
+                    };
+                    self.clone_container_into(&src_child, *key, &child, source, &mut body)?;
+                    fresh
                 } else {
                     read_bool(*key, src.read(cursor.read()))
                 };
@@ -8528,10 +9281,7 @@ impl<'a> Unit<'a> {
             "operator_add",
             vec![cursor.read(), mk_num(step.to_string())],
         )));
-        let done = mk_call(
-            "operator_not",
-            vec![mk_call("operator_gt", vec![cursor.read(), length.read()])],
-        );
+        let done = mk_call("operator_gt", vec![cursor.read(), length.read()]);
         out.push(length_init);
         out.push(cursor_init);
         out.push(mk_block("control_repeat_until", vec![done], body));

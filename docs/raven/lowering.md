@@ -38,7 +38,12 @@ Runtime state is allocated in stage lists:
   value or mutable function parameter copies it to the heap and back. Handles
   are ordinary Scratch values, so a list or map can store another handle as an
   item. Growth and access use helpers (`__vh_alloc`, `__vh_push`, `__vh_index`,
-  `__vm_ensure`, ...). Allocations are not reclaimed or garbage-collected.
+  `__vm_ensure`, ...). Allocator free lists are two fixed `_vms` cells, and
+  `__vh_free` returns a header and its item run for reuse. Owned block-local
+  containers and structs emit drops at scope exit, on `return`, on reassignment
+  and when a stored element or field is overwritten or removed. Moves clear the
+  source cells so a drop cannot release the same handle twice; top-level and
+  shared roots are not dropped.
 - `layout.json` records every cell and its source-level meaning.
 
 The arena is project-wide: every target and clone reads the same `_vms` and
@@ -56,6 +61,7 @@ hats and started by that script after initialization.
 | top-level `let x: num = 0;` | one cell in `_vms`; its literal initializer is written once by the green-flag bootstrap |
 | `pub let x: num = 0;` | the same cell, declared on the stage and shared across targets; initialized once by the bootstrap |
 | block `let x = e;` | one cell; assignment stores `e` in the enclosing block |
+| block lifetime | owned container/struct bindings release their heap children at scope exit, on reassignment, or on `return`; moves clear the source cells first |
 | `x` | `item (x) of _vms` (one block) |
 | `x = e;` | one cell store |
 | `x += e;` | read, `+`, store (3 blocks) |

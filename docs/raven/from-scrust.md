@@ -16,7 +16,7 @@ for users migrating from it to raven.
 | --- | --- | --- |
 | Compile-time abstraction | Fixed attributes and compiler passes | `macro`, expanded with typed parameters and hygiene |
 | Run-time callables | Procedures with a result cell | `fn` lowered to a Scratch custom block with VMS result cells or a struct result frame; `warp` is optional |
-| Storage | List-based allocator with run-time allocation | Fixed cells in `_vms` and growable containers in `_heap`; `layout.json` describes the layout |
+| Storage | List-based allocator with run-time allocation | Fixed cells in `_vms` and growable containers in `_heap`; owned heap allocations are released and reused through free lists; `layout.json` describes the layout |
 | Types | Mostly untyped variables | Static `num`, `str`, `bool`, `list<T>`, `map<K, V>` and `struct` types |
 | Control flow | `return` wrote a result variable and continued | `return` writes the result cell and stops the current script |
 | Events | Attributes such as `#[on_flag_clicked]` | `on flag_clicked { ... }` |

@@ -1744,7 +1744,7 @@ fn a_zero_based_for_eaches_from_zero() {
     );
     assert!(
         asm.contains(
-            "control_repeat_until(operator_not(operator_gt(data_itemoflist(7, \"_vms\"), data_itemoflist(2, \"_vms\"))))"
+            "control_repeat_until(operator_gt(data_itemoflist(7, \"_vms\"), data_itemoflist(2, \"_vms\")))"
         ),
         "the loop walks until the internal cursor passes the length: {asm}"
     );
@@ -2587,6 +2587,32 @@ fn list_methods_change_and_extend_the_run() {
         "extend pushes onto the run: {asm}"
     );
     assert!(!asm.contains("for_each"), "{asm}");
+}
+
+#[test]
+fn container_copy_loops_stop_when_the_cursor_passes_the_end() {
+    let project = Project::new("container-copy-loops").sprite(
+        "A",
+        r#"sprite "A" {
+            on flag_clicked {
+                let xs: list<num> = [1, 2, 3];
+                let ys: list<num> = xs.clone();
+                ys.extend(xs);
+                looks::say(ys.len());
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert_eq!(
+        asm.matches("control_repeat_until(operator_gt(").count(),
+        2,
+        "clone and extend copy until the cursor passes the length: {asm}"
+    );
+    assert!(
+        !asm.contains("control_repeat_until(operator_not(operator_gt("),
+        "a negated test would skip the copy loop entirely: {asm}"
+    );
+    let _ = project.build();
 }
 
 #[test]
@@ -3850,7 +3876,7 @@ fn ownership_is_per_block_and_shadowing_starts_fresh() {
                 let d: Point = shared;
                 looks::say(c.x + d.x);
                 if b.x > 0 {
-                    let e: Point = b;
+                    let e: Point = b.clone();
                     looks::say(e.x);
                 }
                 looks::say(b.x);
@@ -4172,6 +4198,77 @@ fn an_fn_parameter_and_return_can_be_a_container() {
         }"#,
     );
     let _ = ret.build();
+}
+
+#[test]
+fn a_discarded_owned_result_is_released() {
+    let project = Project::new("discard-owned-result").sprite(
+        "A",
+        r#"sprite "A" {
+            fn make() -> list<num> { return [1, 2]; }
+            on flag_clicked {
+                make();
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("__vh_free("), "{asm}");
+    let _ = project.build();
+}
+
+#[test]
+fn a_temporary_container_cannot_receive_a_method_call() {
+    let call = Project::new("temporary-container-call").sprite(
+        "A",
+        r#"sprite "A" {
+            fn make() -> list<num> { return [1, 2]; }
+            on flag_clicked { looks::say(make().len()); }
+        }"#,
+    );
+    expect_error_contains(&call, "is a temporary list or map");
+
+    let clone = Project::new("temporary-container-clone").sprite(
+        "A",
+        r#"sprite "A" {
+            let xs: list<num> = [1, 2];
+            on flag_clicked { looks::say(xs.clone().len()); }
+        }"#,
+    );
+    expect_error_contains(&clone, "is a temporary list or map");
+}
+
+#[test]
+fn a_container_type_cannot_hold_a_struct() {
+    let list = Project::new("list-of-struct").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Point { x: num, y: num }
+            on flag_clicked {
+                let points: list<Point> = [];
+            }
+        }"#,
+    );
+    expect_error_contains(&list, "a `list` cannot hold structs");
+
+    let map = Project::new("map-of-struct").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Point { x: num, y: num }
+            on flag_clicked {
+                let points: map<str, Point> = [];
+            }
+        }"#,
+    );
+    expect_error_contains(&map, "a `map` cannot hold structs");
+
+    let field = Project::new("field-list-of-struct").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Point { x: num, y: num }
+            struct Shape { points: list<Point> }
+        }"#,
+    );
+    expect_error_contains(&field, "a `list` cannot hold structs");
 }
 
 /// One project has one green-flag event: the generated bootstrap. Every
@@ -4579,5 +4676,69 @@ fn nested_literals_use_expected_types_and_structs_clone_containers() {
             }
         }"#,
     );
+    let _ = project.build();
+}
+
+#[test]
+fn a_move_in_a_branch_that_finishes_does_not_poison_the_other_branch() {
+    let rejected = Project::new("conditional-move").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Point { x: num, y: num }
+            fn maybe(flag: bool) -> num {
+                let p = Point { x: 1, y: 2 };
+                if flag {
+                    let q: Point = p;
+                    looks::say(q.x);
+                }
+                return p.x;
+            }
+            on flag_clicked { looks::say(maybe(true)); }
+        }"#,
+    );
+    expect_error_contains(&rejected, "used after it was moved");
+
+    let accepted = Project::new("returning-branch-move").sprite(
+        "A",
+        r#"sprite "A" {
+            struct Point { x: num, y: num }
+            fn pick(flag: bool) -> num {
+                let p = Point { x: 1, y: 2 };
+                if flag {
+                    let q: Point = p;
+                    return q.x;
+                }
+                return p.x;
+            }
+            fn both(flag: bool) -> num {
+                let p = Point { x: 1, y: 2 };
+                if flag {
+                    let q: Point = p;
+                    return q.x;
+                } else {
+                    let q: Point = p;
+                    return q.y;
+                }
+            }
+            on flag_clicked { looks::say(pick(true) + both(false)); }
+        }"#,
+    );
+    let _ = accepted.build();
+}
+
+#[test]
+fn a_container_reassignment_releases_the_old_handle() {
+    let project = Project::new("container-reassign-drop").sprite(
+        "A",
+        r#"sprite "A" {
+            on flag_clicked {
+                let xs: list<num> = [1, 2];
+                xs = [3];
+                looks::say(xs[1]);
+            }
+        }"#,
+    );
+    let asm = project.expand();
+    assert!(asm.contains("__vh_free("), "{asm}");
     let _ = project.build();
 }

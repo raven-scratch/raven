@@ -454,19 +454,31 @@ impl Parser<'_> {
 
     fn ty(&mut self) -> Result<Ty> {
         if self.at_kw(Kw::List) {
+            let start = self.span();
             self.bump();
             self.expect(P::Lt)?;
             let element = self.ty()?;
             self.expect(P::Gt)?;
+            if matches!(element, Ty::Struct(_)) {
+                return Err(self
+                    .err(start, "a `list` cannot hold structs")
+                    .note("keep the struct in a `let` binding or a field; a container holds scalars or other containers"));
+            }
             return Ok(Ty::list(element));
         }
         if self.at_kw(Kw::Map) {
+            let start = self.span();
             self.bump();
             self.expect(P::Lt)?;
             let key = self.ty()?;
             self.expect(P::Comma)?;
             let value = self.ty()?;
             self.expect(P::Gt)?;
+            if matches!(key, Ty::Struct(_)) || matches!(value, Ty::Struct(_)) {
+                return Err(self
+                    .err(start, "a `map` cannot hold structs")
+                    .note("keep the struct in a `let` binding or a field; a container holds scalars or other containers"));
+            }
             return Ok(Ty::map(key, value));
         }
         if let Tok::Ident(name) = self.peek().clone() {

@@ -49,11 +49,16 @@ variable names.
 The runtime arrangement is called the virtual memory system (VMS):
 
 - `_vms` is a stage list holding fixed cells. Each cell is numbered from 1.
-- `_heap` is a stage list holding growable runs for lists and maps.
-- A list or map has a three-cell handle in `_vms`: starting position, length and
-  capacity.
+- `_heap` is a stage list holding heap objects for lists and maps.
+- A heap list or map is addressed by a numeric handle naming a three-cell header
+  (starting position, length, capacity) and its item cells in `_heap`.
 - Scalars, handles, procedure results, loop counters and temporaries are cells
   in `_vms`; heap objects carry their header and items in `_heap`.
+- Heap allocation uses generated helpers and free lists; owned block-local
+  containers and structs release their heap children when they leave scope,
+  are reassigned, or lose a stored element or field. Freed headers and runs are
+  reused, and moves clear the source so a value is released once. Top-level and
+  shared values are persistent roots.
 - `layout.json` from `raven build --debug` records the meaning of every cell.
 
 The VMS is shared by every target and clone in the project. A project that
@@ -102,7 +107,9 @@ A block-local struct or container binding has a move rule: using the whole
 binding as a value moves it, after which the original name is reported as used
 after a move. Reading one field does not move a struct. Top-level and shared
 declarations are persistent state and remain copyable. `clone()` deep-copies a
-struct's nested structs and containers.
+struct's nested structs and containers. A block-local owner releases its heap
+children at scope exit and on reassignment; a moved-from binding is already
+cleared, so it is not released twice.
 
 Type checking corresponds to the shapes Scratch 3 blocks accept:
 

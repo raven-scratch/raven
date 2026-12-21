@@ -53,10 +53,15 @@ Storage is allocated in a project-wide arena called the virtual memory system
   Static top-level containers may keep their initial cells in `_vms`; passing
   one to a function that can change it copies it to the heap and back. Nested
   containers, block-local containers and function results are heap handles.
-  Allocations live for the project run; containers are not garbage collected.
-  `clear()`, `pop()` and `remove()` release the items they remove, but a
-  container's header is not reused. Keep long-running loops from creating
-  unbounded new containers.
+- Heap objects are managed without a tracing collector. The generated allocator
+  keeps free lists of headers and item runs in fixed `_vms` cells. A block-local
+  owned container or struct releases its heap children when its block ends,
+  when the binding is reassigned, or when a container element or field is
+  overwritten or removed. A move clears the source cells so a value is not
+  released twice. Top-level, `pub` and shared values are persistent roots and
+  are not released by a local drop. Freed headers and runs are reused, so a
+  long-running loop that discards containers does not grow the heap without
+  bound; Scratch's 200,000-item list limit still applies.
 - All targets and clones share the same project arena.
 - Cells are numbered from 1 in deterministic source order. `raven build --debug`
   writes the cell map to `layout.json`; `raven expand` shows the accesses in the
@@ -108,7 +113,10 @@ an item through an index or copying a field out does not move its container.
 Top-level and shared declarations are persistent state and can be copied from
 repeatedly. `a.clone()` makes a deep owned copy without moving `a`: struct
 fields and nested containers are copied recursively, so changing the clone's
-nested containers leaves the original unchanged.
+nested containers leaves the original unchanged. Taking an owned container out
+of an index, field or method result requires `.clone()`; local temporaries
+made for borrowed calls and discarded owned results are released by the same
+scope cleanup as named bindings.
 
 ### Lists
 

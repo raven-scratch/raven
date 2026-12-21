@@ -229,9 +229,12 @@ place is made (`let`, `return`, or a tail expression).
 A block-local struct or container binding follows a move rule. Writing
 `let b: Point = a;` moves the whole value out of `a`; `a` is then unusable in
 that block. Copying one field out of a struct does not move the struct; an
-index or field used as a container value shares that container. Top-level and shared
-declarations are persistent state, not owning local bindings, so copying from
-them is always allowed. `a.clone()` makes a deep copy without moving `a`.
+index or field read borrows or shares that container; taking an owned copy out
+of it requires `.clone()`. Top-level and shared declarations are persistent
+state, not owning local bindings, so copying from them is always allowed.
+`a.clone()` makes a deep copy without moving `a`. An owned local releases its
+heap children when its block ends, when it is reassigned, or when a stored
+element or field is overwritten or removed; moved-from cells are cleared first.
 
 Struct and container parameters are copied into a per-call VMS frame.
 `p: Point` moves a block-local argument into that frame (the caller's binding
