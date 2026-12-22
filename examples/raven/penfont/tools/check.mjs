@@ -2,7 +2,7 @@
 /**
  * Run the built project in a real Scratch VM and check the stage it draws.
  *
- *   python examples/raven/penfont/tools/font2vm.py --stage examples/raven/penfont/dist/page
+ *   python lib/penfont/font2vm.py --project examples/raven/penfont --stage examples/raven/penfont/dist/page
  *   node examples/raven/penfont/tools/check.mjs [--text "…"] [--png out.png]
  *
  * The Scratch VM is found automatically -- `$SCRATCH_VM_ROOT` if it is set, and
@@ -20,7 +20,7 @@
  * then the answer), and compares what came out with the tables and with a page.
  *
  * It compares the recorded lines one by one with the same lines taken
- * independently out of `src/sprites/font.rav` and the layout rules in
+ * independently out of `src/penfont/font.rav` and the layout rules in
  * `src/sprites/text.rav`, which is the diagnosis. And it rasterises every stroke
  * the pen actually made and holds the stage against `dist/page.gray`, the page
  * `font2vm.py --stage` drew from those same tables, which is the verdict.
@@ -109,7 +109,7 @@ function constant(name) {
 }
 
 function numbers(name) {
-  const m = new RegExp(`pub var ${name}: list<num> = \\[([\\s\\S]*?)\\];`).exec(rav);
+  const m = new RegExp(`pub (?:var|let) ${name}: list<num> = \\[([\\s\\S]*?)\\];`).exec(rav);
   if (!m) throw new Error(`font.rav has no ${name}`);
   return m[1].split(",").map((s) => s.trim()).filter(Boolean).map(Number);
 }
@@ -129,7 +129,8 @@ function ravenString(literal) {
       out += String.fromCodePoint(parseInt(body.slice(i + 3, end), 16));
       i = end;
     } else {
-      out += next === "n" ? "\n" : next === "t" ? "\t" : next;
+      const esc = { n: "\n", r: "\r", t: "\t", 0: "\0", "{": "{", "}": "}" };
+      out += Object.prototype.hasOwnProperty.call(esc, next) ? esc[next] : next;
       i += 1;
     }
   }
@@ -137,7 +138,7 @@ function ravenString(literal) {
 }
 
 function strings(name) {
-  const m = new RegExp(`pub var ${name}: list<str> = \\[([\\s\\S]*?)\\];`).exec(rav);
+  const m = new RegExp(`pub (?:var|let) ${name}: list<str> = \\[([\\s\\S]*?)\\];`).exec(rav);
   if (!m) throw new Error(`font.rav has no ${name}`);
   // A key can be a comma, so the items are read as literals rather than split.
   return [...m[1].matchAll(/"(?:\\.|[^"\\])*"/g)].map((x) => ravenString(x[0]));
@@ -162,6 +163,11 @@ const font = {
   runs: numbers("font_runs"),
   adv: numbers("font_adv"),
   run: numbers("font_run"),
+  foldChars: strings("font_fold_chars"),
+  foldAt: numbers("font_fold_at"),
+  capChars: strings("font_cap_chars"),
+  capAt: numbers("font_cap_at"),
+  lig: constant("FONT_LIG"),
 };
 
 const layout = {
@@ -169,9 +175,9 @@ const layout = {
   top: Number(fromText(/const TOP: num = ([\d.eE+-]+);/, "TOP")),
   cap: Number(fromText(/const CAP: num = ([\d.eE+-]+);/, "CAP")),
   lead: Number(fromEngine(/const PF_LEAD: num = ([\d.eE+-]+);/, "PF_LEAD")),
-  size: Number(fromText(/var size: num = ([\d.eE+-]+);/, "size")),
-  ink: fromText(/var ink: str = "([^"]*)";/, "ink"),
-  limit: Number(fromText(/var limit: num = ([\d.eE+-]+);/, "limit")),
+  size: Number(fromText(/(?:var|let) size: num = ([\d.eE+-]+);/, "size")),
+  ink: fromText(/(?:var|let) ink: str = "([^"]*)";/, "ink"),
+  limit: Number(fromText(/(?:var|let) limit: num = ([\d.eE+-]+);/, "limit")),
   edgeX: Number(fromEngine(/const PF_EDGE_X: num = ([\d.eE+-]+);/, "PF_EDGE_X")),
   edgeY: Number(fromEngine(/const PF_EDGE_Y: num = ([\d.eE+-]+);/, "PF_EDGE_Y")),
   // How far the engine looks for a ligature, so the walk below takes the same
@@ -184,85 +190,207 @@ const layout = {
   step: Number(fromEngine(/const PF_STEP: num = ([\d.eE+-]+);/, "PF_STEP")),
   sheetLeft: Number(fromEngine(/const PF_SHEET_LEFT: num = ([\d.eE+-]+);/, "PF_SHEET_LEFT")),
   sheetTop: Number(fromEngine(/const PF_SHEET_TOP: num = ([\d.eE+-]+);/, "PF_SHEET_TOP")),
-  accent: fromText(/var accent: str = "([^"]*)";/, "accent"),
+  accent: fromText(/(?:var|let) accent: str = "([^"]*)";/, "accent"),
   // The line the project opens on, which is the page `font2vm.py --stage`
   // renders and therefore the page the two pictures are compared over.
-  text: ravenString(fromText(/var text: str = ("(?:\\.|[^"\\])*");/, "text")),
+  text: ravenString(fromText(/(?:var|let) text: str = ("(?:\\.|[^"\\])*");/, "text")),
 };
 
 // ---------------------------------------------------------------------------
 // What the tables say the text becomes
 // ---------------------------------------------------------------------------
 
-/** The same escape rules `draw_text` reads, written out again. */
+// The rows of the table, by canonical token (all keys are ASCII and lowercase).
+const indexByToken = new Map();
+const tokenByCp = new Map();
+for (let i = 0; i < font.chars.length; i += 1) {
+  const token = font.chars[i];
+  indexByToken.set(token.toLowerCase(), i + 1);
+  if (/^g\d{7}$/.test(token)) tokenByCp.set(Number(token.slice(1)), token);
+}
+
+const foldByChar = new Map();
+for (let i = 0; i < font.foldChars.length; i += 1) {
+  foldByChar.set(font.foldChars[i].toLowerCase(), font.chars[font.foldAt[i] - 1]);
+}
+const capByChar = new Map();
+for (let i = 0; i < font.capChars.length; i += 1) {
+  capByChar.set(font.capChars[i].toLowerCase(), font.chars[font.capAt[i] - 1]);
+}
+
+/** The default row a raw code point's case group names, or null. */
+function foldToken(ch) {
+  return foldByChar.get(ch.toLowerCase()) || null;
+}
+
+/** The `\c` row for a code point: its capital variant, else the default. */
+function capToken(ch) {
+  return capByChar.get(ch.toLowerCase()) || foldToken(ch);
+}
+
+/** One Unicode scalar, as the engine's `text_unit` reads one. */
+function textUnit(text, i) {
+  if (i < 0 || i >= text.length) return "";
+  let c = text[i];
+  if (c > "\uD7FF" && c < "\uE000" && i + 1 < text.length) c += text[i + 1];
+  return c;
+}
+
+/** The engine's `hex_digit`. */
+function hexDigit(c) {
+  if (c.length !== 1) return -1;
+  return "0123456789abcdef".indexOf(c.toLowerCase());
+}
+
+/** The engine's `code_at`: the number after `{`, or -1 for a malformed escape. */
+function codeAt(text, j) {
+  let cp = 0;
+  let digits = 0;
+  while (j < text.length) {
+    const c = text[j];
+    if (c === "}") {
+      if (digits === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return -1;
+      return cp;
+    }
+    const v = hexDigit(c);
+    if (v < 0 || digits >= 6) return -1;
+    cp = cp * 16 + v;
+    digits += 1;
+    j += 1;
+  }
+  return -1;
+}
+
+/** The engine's `glyph_of`: the canonical token a piece of text starts with. */
+function glyphTokenOfText(text) {
+  if (!text.length) return null;
+  const c = textUnit(text, 0);
+  if (c === "\n" || c === "\r") return null;
+  if (c !== "\\") return foldToken(c);
+  const d = text[1] || "";
+  if (d === "") return foldToken("\\");
+  if (d === "c" || d === "C") {
+    const x = textUnit(text, 2);
+    if (x === "") return foldToken("\\");
+    return capToken(x) || foldToken(x);
+  }
+  if (d === "n" || d === "N") return null;
+  if (d === "\\") return foldToken("\\");
+  if (d === "u" || d === "U") {
+    if (text[2] !== "{") return foldToken("\\");
+    const cp = codeAt(text, 3);
+    if (cp >= 0) return tokenByCp.get(cp) || null;
+    return foldToken("\\");
+  }
+  return foldToken("\\");
+}
+
+/** The engine's text walk: every unit, as a newline or the canonical token it draws. */
 function walk(text) {
   const out = [];
-  let cap = false;
+  const n = text.length;
   let i = 0;
-  while (i < text.length) {
-    let c = text[i];
-    let step = 1;
+  while (i < n) {
+    const c = textUnit(text, i);
+    let step = c.length;
     let show = true;
-    // A character outside the basic plane is two UTF-16 code units and this
-    // reads one at a time, exactly as the engine does: put the pair back
-    // together, because the key for such a glyph is the whole pair.
-    if (c > "\uD7FF" && c < "\uE000") {
-      c += text[i + 1] || "";
-      step = 2;
-    }
+    let noSearch = false;
+    let newline = false;
+    let token = null;
+
     if (c === "\n" || c === "\r") {
-      out.push({ newline: true });
-      cap = false;
+      newline = true;
       show = false;
-    }
-    if (c === "\\") {
+      if (c === "\r" && text[i + 1] === "\n") step = 2;
+    } else if (c === "\\") {
       const d = text[i + 1] || "";
       if (d === "c" || d === "C") {
-        cap = true;
-        show = false;
-        step = 2;
+        const x = textUnit(text, i + 2);
+        if (x === "") {
+          token = foldToken("\\");
+          step = 1;
+          noSearch = true;
+        } else {
+          token = capToken(x);
+          step = 2 + x.length;
+          noSearch = true;
+        }
       } else if (d === "n" || d === "N") {
-        out.push({ newline: true });
-        cap = false;
+        newline = true;
         show = false;
         step = 2;
       } else if (d === "\\") {
+        token = foldToken("\\");
         step = 2;
+        noSearch = true;
+      } else if (d === "u" || d === "U") {
+        if (text[i + 2] === "{") {
+          const close = text.indexOf("}", i + 3);
+          const cp = close >= 0 ? codeAt(text, i + 3) : -1;
+          if (cp >= 0) {
+            token = tokenByCp.get(cp) || null;
+            step = close - i + 1;
+            noSearch = true;
+          } else {
+            token = foldToken("\\");
+            step = 1;
+            noSearch = true;
+          }
+        } else {
+          token = foldToken("\\");
+          step = 1;
+          noSearch = true;
+        }
+      } else {
+        // Unknown escape or trailing backslash: the backslash glyph, one unit.
+        token = foldToken("\\");
+        step = 1;
+        noSearch = true;
       }
+    } else {
+      token = foldToken(c);
     }
-    if (show) {
-      const wasCap = cap;
-      cap = false;
-      let key = wasCap ? "\\c" + c : c;
-      // The engine takes the longest ligature key that starts here, so this
-      // does too: the candidates grow a character at a time and the last hit
-      // is the one kept, which is how `===` beats `==` and then `=`.
-      if (!wasCap && step === 1 && c !== "\\" && layout.ligMax > 1) {
-        let run = "";
-        for (let k = 0; k < layout.ligMax && i + k < text.length; k += 1) {
-          const d = text[i + k];
-          if (d === "\\" || d === "\n" || d === "\r") break;
-          run += d;
-          if (k > 0 && indexOfKey(run) > 0) {
-            key = run;
-            step = k + 1;
+
+    if (newline) {
+      out.push({ newline: true });
+    } else if (show) {
+      // The longest ligature that starts here wins, as in draw_text.
+      let row = token ? indexByToken.get(token.toLowerCase()) || 0 : 0;
+      if (!noSearch && token && layout.ligMax > 1 && font.lig > 0 && row > 0 && row < font.chars.length) {
+        if (font.chars[row].length > font.chars[row - 1].length) {
+          let best = 0;
+          let bestStep = step;
+          let cand = font.chars[row - 1];
+          let k = 1;
+          let pos = i + step;
+          while (k < layout.ligMax && pos < n) {
+            const u = textUnit(text, pos);
+            if (u === "" || u === "\\" || u === "\n" || u === "\r") break;
+            const r = foldToken(u);
+            if (!r) break;
+            cand += r;
+            k += 1;
+            pos += u.length;
+            if (k > 1) {
+              const hit = indexByToken.get(cand.toLowerCase()) || 0;
+              if (hit > 0) {
+                best = hit;
+                bestStep = pos - i;
+              }
+            }
+          }
+          if (best > 0) {
+            token = font.chars[best - 1];
+            row = best;
+            step = bestStep;
           }
         }
       }
-      out.push({ key });
+      out.push({ key: token });
     }
     i += step;
   }
   return out;
-}
-
-/** Scratch finds a string in a list without regard to case; so does this. */
-function indexOfKey(key) {
-  const want = key.toLowerCase();
-  for (let i = 0; i < font.chars.length; i += 1) {
-    if (font.chars[i].toLowerCase() === want) return i + 1;
-  }
-  return 0;
 }
 
 /** Every line the engine should draw, in the order it should draw them. */
@@ -280,7 +408,7 @@ function expected(text) {
       py -= lead;
       continue;
     }
-    const g = indexOfKey(item.key);
+    const g = item.key ? indexByToken.get(item.key.toLowerCase()) || 0 : 0;
     const adv = g > 0 ? font.adv[g - 1] * scale : layout.size / 2;
     if (layout.limit > 0 && px > layout.left && px + adv > layout.left + layout.limit) {
       px = layout.left;
@@ -301,7 +429,6 @@ function expected(text) {
           from = px + ((a + b) * scale) / 2;
           to = from + 0.05;
         }
-        // The engine cuts a run at the box the pen may move inside.
         from = Math.max(from, -layout.edgeX);
         to = Math.min(to, layout.edgeX);
         if (to > from && y > -layout.edgeY && y < layout.edgeY) lines.push({ from, to, y });
@@ -603,11 +730,13 @@ function inkIn(mask, box) {
 
 /** The 1-based index of a key in the table, or 0, without regard to case. */
 function glyphIndex(key) {
-  const want = key.toLowerCase();
-  for (let i = 0; i < font.chars.length; i += 1) {
-    if (font.chars[i].toLowerCase() === want) return i + 1;
-  }
-  return 0;
+  return indexByToken.get(key.toLowerCase()) || 0;
+}
+
+/** The 1-based index of the glyph a find answer names. */
+function foundIndex(text) {
+  const key = glyphTokenOfText(text);
+  return key ? glyphIndex(key) : 0;
 }
 
 /** A `#rrggbb` literal, as three fractions, which is what the pen carries. */
@@ -636,13 +765,26 @@ const ownPage = argOf("--text", null) === null;
 // turned.
 const FIND = argOf("--find", "中");
 
-// A second line, asked for through the same key. The first page says where the
-// layout puts the text; this one says which glyph each character lands on, in
-// the place a lookup is easiest to get wrong: Scratch reads a string that looks
-// like a number as that number, and the table carries both the digits `0`…`9`
-// and the hex ligatures `0x0`…`0xf`, so a search with Scratch's own comparison
-// finds the ligature's row for the digit -- `0x3231` drew `0x30x20x30x1`.
-const NUMBERS = "0 1 2 3 0x0 0x1 0x3231 0xdeadbeef 3x2 42 1000 1e3";
+// A second line, asked for through the same key, covers the parts of the text
+// language the opening page does not: digits and hexadecimal-looking text,
+// capitals and explicit `\u{HEX}` code points (BMP, astral, out of range), a
+// malformed escape, and sequences that may be ligatures. It also walks a sample
+// spread across the whole table both raw (case-folding aliases) and as explicit
+// code points (the canonical binary search), so lookup is not proven only by the
+// handful of scripts on the opening page.
+const NUMBERS_BASE = "0 1 2 3 0x0 0x3231 0xdeadbeef 3x2 42 1000 1e3 A \\cA a \\u{41} \\u{4e2d} \\u{1F600} \\u{110000} \\x";
+const sampledCps = [...tokenByCp.keys()].sort((a, b) => a - b);
+const sampleStride = Math.max(1, Math.floor(sampledCps.length / 64));
+const rawSamples = [];
+const exactSamples = [];
+for (let i = 0; i < sampledCps.length; i += sampleStride) {
+  const cp = sampledCps[i];
+  exactSamples.push(`\\u{${cp.toString(16)}}`);
+  if (cp >= 0x20 && cp !== 0x5c && !(cp >= 0x7f && cp <= 0x9f) && cp !== 0x2028 && cp !== 0x2029) {
+    rawSamples.push(String.fromCodePoint(cp));
+  }
+}
+const NUMBERS = [NUMBERS_BASE, rawSamples.join(" "), exactSamples.join(" ")].join(" ");
 
 const vm = new VirtualMachine();
 vm.attachRenderer(renderer);
@@ -838,7 +980,7 @@ if (!sheetBox) {
 
 // The find: the sheet turns to the page the character is on and rings it, and
 // nothing else on the page is drawn in the accent ink.
-const target = glyphIndex(FIND);
+const target = foundIndex(FIND);
 const accent = rgb(layout.accent);
 const foundMask = rasterize(found.strokes);
 const accentMask = rasterize(found.strokes.filter(
@@ -884,7 +1026,7 @@ else {
 }
 
 console.log(`text        ${JSON.stringify(TEXT)}`);
-console.log(`glyphs      ${total} in the table, ${font.run.length} runs, ${sheetPage(total)} sheet pages`);
+console.log(`glyphs      ${total} in the table, ${font.run.length / 3} runs, ${sheetPage(total)} sheet pages, ligatures ${font.lig}`);
 console.log(`drawn       ${page.ink.length} lines at pen size ${page.penSize}, ${stamps} stamps`);
 console.log(`expected    ${want.lines.length} lines, scale ${want.scale}`);
 console.log(`numbers     ${digits.ink.length} lines, the tables say ${digitsWant.lines.length}`);

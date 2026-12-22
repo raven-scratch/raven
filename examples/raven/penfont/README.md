@@ -1,152 +1,131 @@
-# penfont — the demo of a text library, drawn with the pen
+# penfont — text and a glyph sheet drawn with the pen
 
-This is the worked example for [`lib/penfont`](../../../lib/penfont), which is
-the library itself: [read its README](../../../lib/penfont/README.md) to use it
-in a project of your own. What is here is the page around it — a stage, a mode
-switch and some keys — over the same engine every consumer gets.
+This is the worked example for [`lib/penfont`](../../../lib/penfont). The
+library is two files: the generated glyph tables `src/penfont/font.rav` and the
+engine `src/penfont/engine.rav` (a copy of `lib/penfont/engine.rav`). This
+project adds the stage, a page layout, two modes and the keys.
 
-12,373 glyphs of English, digits, punctuation, symbols, simplified and
-traditional Chinese, Japanese, Korean and the Nerd Font icons, each filled in
-with pen lines from tables the project carries in its own arena. No costumes, no
-stamps, and the project never sees a font file, an outline or a curve. 786 of
-them are ligatures the font draws as one run, so `->`, `==>` and `<!--` are one
-glyph each and `[ERROR]`, `[WARN]` and `[TODO]` are the coloured labels Maple
-Mono draws them with.
+The table is the complete cmap inventory of the configured font chain, not a
+fixed character set. The demo uses the default `maple` chain (Maple Mono NF CN
+with Malgun Gothic as the fallback) and `--ligatures`:
+
+- 52,027 code points and 786 ligature rows, 52,813 rows in all;
+- 5,713,191 pen runs, 551 sheet pages;
+- `font.rav` is 71.1 MB; the built `.sb3` is about 100 MB.
+
+Every character the fonts map can be looked up at run time; a character they
+do not map advances half an em and draws nothing.
 
 ```
-src/penfont/font.rav      generated: 12,373 glyphs as 1,302,988 pen runs (16.1 MB)
-src/penfont/engine.rav    the library, copied in — do not edit it here
-src/sprites/text.rav      the demo: the page layout, the two modes, the keys
+src/penfont/font.rav      generated: every mapped code point, plus ligature rows
+src/penfont/engine.rav    the library, copied in — edit lib/penfont/engine.rav instead
+src/sprites/text.rav      the demo page: layout, text language samples, keys
 src/stage.rav             the paper
-icons.txt                 the icons the page draws, which no glyph set gives it
-tools/check.mjs           runs the built project in a real Scratch VM and renders the stage
+tools/check.mjs           real Scratch VM check: lines, stage image, sheet and find
 ```
+
+`icons.txt` is no longer needed and has been removed.
+
+## Build and run
 
 ```sh
-# install the library, taking the glyph sets this page actually sets
-python lib/penfont/font2vm.py --project examples/raven/penfont \
-  --charset chinese,japanese,korean,nf-dev \
-  --chars-file examples/raven/penfont/icons.txt --ligatures
-python lib/penfont/font2vm.py --project examples/raven/penfont --list-charsets
-python lib/penfont/font2vm.py --project examples/raven/penfont --stats
-cargo run -p raven -- check -m examples/raven/penfont/raven.toml
-cargo run -p raven -- build -m examples/raven/penfont/raven.toml --debug
+# (re)generate the complete table and copy the engine
+python lib/penfont/font2vm.py --project examples/raven/penfont --ligatures
+# render the opening page from the tables and from FreeType, writing dist/page.gray
 python lib/penfont/font2vm.py --project examples/raven/penfont \
   --ligatures --stage examples/raven/penfont/dist/page
+cargo run -p raven -- check -m examples/raven/penfont/raven.toml
+cargo run -p raven -- build -m examples/raven/penfont/raven.toml --debug
 node examples/raven/penfont/tools/check.mjs
 ```
 
-The first command writes both files under `src/penfont/`, so it is how the
-library is installed *and* how it is updated: edit `lib/penfont/engine.rav`, run
-it again, and this project has the change. The copy here is generated, so do not
-edit it in place. `--stats` and `--stage` write nothing; they are the font
-checked against FreeType, so they are not the install.
+The generator must use `--ligatures` for every step: the `dist/page.gray`
+reference and the built `.sb3` have to come from the same table, or the VM
+check will report a stage/page mismatch. `--stats` and `--stage` write their
+diagnostic images and do not install the module; the plain `--project` run
+installs `font.rav` and `engine.rav`.
 
-`--charset chinese,japanese,korean,nf-dev` is the point of the sets: the demo
-writes those three scripts, the symbols that go with them, and one icon family,
-and nothing else. The whole inventory is 35,592 glyphs and 41 MB; this is 12,373
-and 16, and 786 of those are the ligatures `--ligatures` adds.
-`--list-charsets` prints every set and bundle with the size this font gives it.
-
-`--ligatures` is the third thing the demo asks for: everything the font's
-ligature features do to a run, read out of its GSUB table and keyed by the whole
-sequence. That is the arrows and operators, the status labels, and the runs a
-font extends — not only the ones it draws with a single glyph, since Cascadia
-Code's `->` is two halves and Maple Mono's `[ERROR]` is one glyph with six
-characters blanked out. The page's last line is them, and `check.mjs` drives that
-line as it drives the rest — see the library's README for what a ligature key is
-and what `--features` can add.
-
-`icons.txt` is the other half of that: the demo draws eight Material Design
-Icons, which are outside the basic plane, and four Devicons, and those twelve
-characters are what `--chars-file` adds. Eight of them at U+F0001 and up are two
-UTF-16 code units each, which is the case the engine has to join before it can
-look one up; taking the whole `nf-md` set for them would be 6,880 glyphs.
-
-The order of the rest matters, and it is the order that catches things. `--stage`
-renders the page the project opens on and writes `dist/page.gray`; `check.mjs`
-drives the built project and compares the stage it actually drew against that
-file. What is in `dist/stage.png` afterwards is the picture, drawn by the pen,
-that the VM produced.
+## Controls
 
 | Key | the page | the sheet |
 | --- | --- | --- |
-| B | | turn between the two |
-| click the stage, or Space | type a line; it is drawn as you enter it | **find**: type a character and it turns to its page and rings it |
-| Enter | cycle the stock lines: one per script, one of icons, one of ligatures, one of numbers | back to the first page |
-| Up / Down | larger, smaller | ten pages at a time |
-| Left / Right | wrap earlier, wrap later | the next, the previous page |
-| 1 – 6 | the ink | the ink |
+| B | | switch between the page and the sheet |
+| click the stage, or Space | type a line and draw it | find: type text, turn to its page and ring it |
+| Enter | cycle the stock lines | back to the first page |
+| Up / Down | larger / smaller text | ten pages at a time |
+| Left / Right | narrower / wider wrap | previous / next page |
+| 1 – 6 | pen colour | pen colour |
 
-## What the demo adds
+On the page, the wrap measure is in stage units, so changing it re-flows the
+line. On the sheet, Up/Down and Left/Right page through all rows, including
+ligature rows, in table order.
 
-Only three things that are not the library, and they are the three things a
-consumer has to decide for themselves.
+## Text language
 
-**Where the page starts.** `LEFT`, `TOP` and `CAP` are this project's choice —
-the block is pinned to the top-left of the stage and the first baseline sits 0.9
-ems under it. The library is given the baseline and does not care where it is.
-The stage is 480 by 360 and the pen may only be moved inside the library's
-`PF_EDGE_X` by `PF_EDGE_Y`, which is 225 by 165 either side of the middle, so the
-default page is six lines, and seven rows is the most that can ever fit: 330
-units of box and 45 units of leading at the default size. The ligature row is the
-sixth and the last one that does — an eleventh glyph on either Chinese line is
-448 units, the measure exactly, and that one wrapped.
+The runtime text uses the language documented in the library README:
 
-**The mode.** `mode` is 0 for the page of text and 1 for the sheet, and B turns
-between them. The library draws whichever it is asked for and keeps no state of
-its own about which.
+- a raw character draws the default glyph of its Unicode case group (`A` draws
+  `a`; raw `a` draws `a`);
+- `\cH` draws the capital variant (`\cA`, `\cB`, ...);
+- `\u{41}` draws exactly U+0041 (1–6 hex digits; `\u{1F600}` reaches astral
+  code points directly);
+- `\\` is a literal backslash; `\n` or a real newline breaks the line;
+- an unknown or malformed escape draws a backslash and leaves the following
+  characters to be read normally;
+- a code point not in the table advances half an em and draws nothing.
 
-**The sheet's state.** `page`, `found` and `query` live here, not in the library:
-`draw_sheet` is given a page and the glyph to ring, and a find is a call to the
-library's `glyph_of` and `glyph_page` followed by a redraw. That is what makes
-the sheet a mode rather than a mechanism.
+The stock lines include Latin, Simplified/Traditional Chinese, Japanese,
+Korean, symbols, Nerd Font icons (including astral private-use glyphs),
+ligatures, numbers, exact code points and the case aliases.
 
-## The checks
+## Layout and rendering
 
-There are two, and neither can see what the other does.
+The page constants are in `src/sprites/text.rav`: `LEFT`, `TOP`, `CAP`, `size`,
+`ink`, `limit` and `text`. The engine wraps before a glyph would cross `limit`,
+cuts every run to the pen box `PF_EDGE_X`/`PF_EDGE_Y`, and draws one horizontal
+pen stroke per span. The pen is hidden and never stamps.
 
-**Before raven, in the library's tool.** `font2vm.py --stats` rasterises a sample
-of glyphs from the runs and again through FreeType and reports how much of the
-two shapes is the same — mean 0.943, worst 0.755, which is a thin bar like `-`
-where hinting puts three rows of ink somewhere the pixel-centre rule does not
-pick. `--stage` renders the whole page twice, from the tables and through
-FreeType, and asks the question that has to be asked first — does the ink stay
-inside the box — and then whether the two pictures are the same:
+The page starts with `text` containing a ligature line. With `--ligatures`,
+the engine finds the longest matching ligature at each position up to
+`PF_LIG_MAX` (16 by default); without ligatures in the table the same text is
+drawn character by character.
+
+## Checks
+
+`tools/check.mjs` loads `dist/penfont.sb3` into a real Scratch VM with a
+recording renderer, drives Space/B/Space/B/Space, and checks:
+
+1. the opening page's recorded lines against an independent JS implementation
+   of the table lookups and layout;
+2. the Stage rasterised from the VM's pen strokes against `dist/page.gray`
+   (`--stage` output) — the opening page must overlap 1.000;
+3. a second answered line containing digits, hex-looking text, escapes,
+   capitals, out-of-range and malformed escapes, and a spread of raw and
+   `\u{...}` samples drawn from the whole 52k-code-point table;
+4. the sheet's 96 cells, pen-box confinement, the find ring at the found
+   glyph's row and page, and that the sprite never stamped.
+
+Expected numbers from the current full table (the exact counts depend on the
+installed font chain and on how many ligature rows the font's features yield):
+
+```
+glyphs      52813 in the table, 5713191 runs, 551 sheet pages, ligatures 1
+drawn       4594 lines at pen size 1, 0 stamps
+expected    4594 lines, scale 0.7083333333333334
+numbers     6083 lines, the tables say 6083
+stage       x -224..204, y -157..147, page overlap 1.000
+sheet       96 cells, 16038 strokes, x -217..224, y -139..147
+find        "中" at 9769, page 102
+PASS
+```
+
+`--stage` also prints the table-vs-FreeType check for the opening page:
 
 ```
 page: 86 glyphs, 20239 inked pixels at size 34
 page: 5 of them ligatures, which the FreeType side below does not draw
 page: ink x -223.5..204.0, y -157.4..146.5 in a box of +/-225 by +/-165
-page: tables against FreeType, 1.000 of the pen's ink on the font's,
-      1.000 of the font's on the pen's, within a pixel
+page: tables against FreeType, 1.000 of the pen's ink on the font's, 1.000 of the font's on the pen's, within a pixel
 ```
-
-**After the build, here.** `raven check` and `raven build` say the project
-type-checks and compiles; nothing so far says the pen put the lines where the
-font says. So `tools/check.mjs` hands the `.sb3` to a real Scratch VM with a
-renderer that records `penLine` instead of drawing it — with the renderer's own
-fence rule, so that a coordinate Scratch would refuse is refused here too — and
-drives it the way a reader does, through every mode.
-
-Then it does four things with what came out. It compares the text page's recorded
-lines one by one with the tables and the layout rules, which is the diagnosis
-when the picture is wrong. It rasterises every stroke the pen made and holds the
-stage against `dist/page.gray`, which is the verdict, and writes `dist/stage.png`
-to look at. It turns to the sheet and checks the *grid*: all ninety-six cells
-have ink, none of them is outside the box, and `dist/sheet.png` is written. And
-it finds a character — the ring has to be round the cell that character is in, on
-the page it is on, which is a page the sheet had to turn to get to.
-
-```
-drawn       4594 lines at pen size 1, 0 stamps
-expected    4594 lines, scale 0.708
-stage       x -224..204, y -157..147, page overlap 1.000
-sheet       96 cells, 17542 strokes, x -217..224, y -139..147
-find        "中" at 2230, page 24
-```
-
-A page overlap of 1.000 is the whole chain agreeing: fontTools, the scanline
-converter, the emitted tables, the compiler, the VM, and the pen.
 
 The full guide is at <https://raven-scratch.github.io/raven/>.

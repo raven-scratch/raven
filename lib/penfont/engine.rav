@@ -34,23 +34,32 @@
 // page inside it fits whatever the sprite is wearing.
 //
 // **The text language.** Scratch compares two strings case-insensitively, so a
-// table cannot be keyed on the character. A capital is marked in the text and
-// keyed the same way:
+// table cannot be keyed on the character. Every code point is keyed as a fixed
+// seven-digit decimal token, `g` followed by its number: `g0000041`, `g0019968`.
+// The keys are ASCII and case-invariant, and their order is code-point order.
 //
-//     \cH     a capital H
+// Raw text is matched case-insensitively to the default code point of its case
+// group (`A` draws the default `a`, `Ω` the default `ω`). To ask for a capital
+// variant write `\cA`; to ask for one exact code point write `\u{HEX}` (the same
+// hexadecimal form as a raven string escape, but read at run time from the text):
+//
+//     \cH     the capital variant of H
+//     \u{41}  exactly U+0041, in hexadecimal, 1 to 6 digits
+//     \u{0000} any code point the configured font maps, including controls
 //     \\      a literal backslash
 //     \n      a line break, and a real newline in the string does the same
 //
-// `font_chars` is sorted by the lowercased key, so `find_glyph` can binary-search
-// it. It cannot use `index_of`: that is a generated procedure that walks the list
-// one item at a time. It also cannot compare a key with Scratch's own `<` and `=`,
-// which read a string that looks like a number as that number: see `PF_KEY`.
+// `font_fold_chars` / `font_fold_at` map raw text to the primary row of its
+// case group; `font_cap_chars` / `font_cap_at` map a `\c` alias to the group's
+// capital variant. All three tables are sorted the way Scratch compares them and
+// looked up through `PF_KEY`, which keeps a digit-like character from being read
+// as a number.
 //
 // A table built with `font2vm.py --ligatures` also carries the font's own
-// ligatures, keyed by the whole sequence -- `->`, `==`, `<=>` -- and `draw_text`
-// takes the longest key that starts where it is, up to `PF_LIG_MAX` characters.
-// Nothing else in here has to know they exist: a ligature is a key like any
-// other, one that happens to be several characters long.
+// ligatures, keyed by the whole sequence of canonical tokens -- `->`, `==`, `<=>`
+// -- and `draw_text` takes the longest key that starts where it is, up to
+// `PF_LIG_MAX` characters. Nothing else in here has to know they exist: a
+// ligature is a key like any other, one that happens to be several tokens long.
 
 use penfont::font;
 
@@ -85,13 +94,12 @@ pub const PF_LEAD: num = 1.32;
 /// agree by construction; 1 is a table with no ligatures and searches for none.
 pub const PF_LIG_MAX: num = 16;
 
-/// The character every lookup in `font_chars` is spelled with, on both sides of
-/// the comparison. Scratch reads a string that looks like a number as that
-/// number, and the table holds keys that do -- `0`, and the hex ligatures
-/// `0x0`…`0xf` -- so a comparison on the raw keys would order and match them by
-/// value rather than by the string the table is sorted on. Any character no
-/// number survives will do; this one is printable, so a table dumped by mistake
-/// still reads. `find_glyph` has the whole story.
+/// The character every lookup in a key or alias table is spelled with, on both
+/// sides of the comparison. Scratch reads a string that looks like a number as
+/// that number, so a single-character alias such as `0` would be ordered and
+/// matched by value rather than as the string the table is sorted on. Any
+/// character no number survives will do; this one is printable, so a table
+/// dumped by mistake still reads.
 pub const PF_KEY: str = "!";
 
 /// What a sheet page holds, and where. Twelve across and eight down at these
@@ -125,20 +133,97 @@ pub fn stroke_width(pf_em: num) -> num warp {
     return pen;
 }
 
-/// The index of a key in the font, or 0 for a character it does not carry.
+/// The canonical key of one code point: `g` and seven decimal digits, or the
+/// empty string for a value no Unicode scalar can have.
+pub fn token_of_cp(pf_cp: num) -> str warp {
+    if pf_cp < 0 || pf_cp > 1114111 || (pf_cp >= 55296 && pf_cp <= 57343) {
+        return "";
+    }
+    let key: str = "g";
+    if pf_cp < 10 {
+        key = operators::join(key, "000000");
+    } else {
+        if pf_cp < 100 {
+            key = operators::join(key, "00000");
+        } else {
+            if pf_cp < 1000 {
+                key = operators::join(key, "0000");
+            } else {
+                if pf_cp < 10000 {
+                    key = operators::join(key, "000");
+                } else {
+                    if pf_cp < 100000 {
+                        key = operators::join(key, "00");
+                    } else {
+                        if pf_cp < 1000000 {
+                            key = operators::join(key, "0");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return operators::join(key, str(pf_cp));
+}
+
+/// The value of one hexadecimal digit, lower or upper case, or -1 if it is not
+/// one. Scratch's own comparison folds the case, so the table is lowercase only.
+pub fn hex_digit(pf_c: str) -> num warp {
+    let alphabet: str = "0123456789abcdef";
+    let i: num = 1;
+    let found: num = -1;
+    repeat_until i > 16 || found >= 0 {
+        if operators::letter_of(i, alphabet) == pf_c {
+            found = i - 1;
+        }
+        i += 1;
+    }
+    return found;
+}
+
+/// Parse `pf_text`'s hexadecimal digits from `pf_j`, through their closing
+/// brace, into a Unicode scalar value. -1 when a digit is not hexadecimal, when
+/// there are more than six digits, when no brace closes the number, or when the
+/// result is a surrogate or out of range. The first character after `{` is at
+/// `pf_j`.
+pub fn code_at(pf_text: str, pf_j: num) -> num warp {
+    let j: num = pf_j;
+    let n: num = operators::length(pf_text);
+    let cp: num = 0;
+    let digits: num = 0;
+    let done: num = 0;
+    let ok: num = 1;
+    repeat_until j > n || done == 1 || ok == 0 {
+        let c: str = operators::letter_of(j, pf_text);
+        if c == "}" {
+            done = 1;
+        } else {
+            let v: num = hex_digit(c);
+            if v < 0 || digits >= 6 {
+                ok = 0;
+            } else {
+                cp = cp * 16 + v;
+                digits += 1;
+                j += 1;
+            }
+        }
+    }
+    if ok == 0 || done == 0 || digits == 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) {
+        return -1;
+    }
+    return cp;
+}
+
+/// The index of a canonical key in the font, or 0 for a key it does not carry.
 ///
-/// The key is looked up as `PF_KEY` joined to it, and so is every row of the
-/// table. Scratch reads a string that looks like a number as that number, and a
-/// font draws both the digits `0`…`9` and its own ligatures for the hex prefix,
-/// `0x0`…`0xf`: under Scratch's own `<` the row `0x3` sorts *after* `1`, and
-/// under its own `=` the rows `0` and `0x0` are the same key. The table is
-/// sorted by the lowercased key instead, so a search on the raw keys walks a
-/// list that is not in the order it believes in and lands on the wrong row --
-/// `0x3231` drew `0x30x20x30x1`. A sentinel in front makes both sides a string
-/// no number survives, which leaves Scratch's comparison the case-insensitive
-/// string one the sort is in. The sentinel is the same on both sides, so it
-/// moves no key.
+/// Every key is `PF_KEY` joined to it on both sides of the comparison, so
+/// Scratch compares strings rather than numbers. The table is sorted by its
+/// keys the way Scratch compares lowercase strings, which for the canonical
+/// tokens is code-point order.
 pub fn find_glyph(pf_key: str) -> num warp {
+    if operators::length(pf_key) == 0 {
+        return 0;
+    }
     let want: str = operators::join(PF_KEY, pf_key);
     let lo: num = 1;
     let hi: num = font_chars.len();
@@ -149,10 +234,6 @@ pub fn find_glyph(pf_key: str) -> num warp {
         if probe == want {
             hit = mid;
         } else {
-            // `<` is typed for numbers, so the two keys go through `num()`,
-            // which is a retype and no block: the block Scratch gets still
-            // compares the two strings -- lowercased, which is the order the
-            // table is sorted in.
             if num(probe) < num(want) {
                 lo = mid + 1;
             } else {
@@ -163,23 +244,143 @@ pub fn find_glyph(pf_key: str) -> num warp {
     return hit;
 }
 
-/// The glyph a piece of text starts with, read the way the renderer reads it: a
-/// `\c` in front of the character makes it a capital. 0 if the font has none.
+/// The primary row of a raw character's case-folding group, or 0 when the
+/// configured fonts do not map any member of that group.
 ///
-/// This is what a find in the sheet is built on, and it is the same search the
-/// text goes through, so a character that draws draws at the page it finds.
+/// The input's case is ignored, as it is everywhere in a Scratch comparison.
+/// `İ`, which lowercases to two code points, is looked up by the string Scratch
+/// produces for it and matches its own group.
+pub fn find_fold(pf_char: str) -> num warp {
+    if operators::length(pf_char) == 0 {
+        return 0;
+    }
+    let want: str = operators::join(PF_KEY, pf_char);
+    let lo: num = 1;
+    let hi: num = font_fold_chars.len();
+    let hit: num = 0;
+    repeat_until lo > hi || hit > 0 {
+        let mid: num = floor!((lo + hi) / 2);
+        let probe: str = operators::join(PF_KEY, font_fold_chars[mid]);
+        if probe == want {
+            hit = mid;
+        } else {
+            if num(probe) < num(want) {
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+    }
+    if hit > 0 {
+        return font_fold_at[hit];
+    }
+    return 0;
+}
+
+/// The capital variant's primary row for `\c` plus a raw character, or 0 when
+/// that character has no capital variant in the configured fonts.
+pub fn find_cap(pf_char: str) -> num warp {
+    if operators::length(pf_char) == 0 {
+        return 0;
+    }
+    let want: str = operators::join(PF_KEY, pf_char);
+    let lo: num = 1;
+    let hi: num = font_cap_chars.len();
+    let hit: num = 0;
+    repeat_until lo > hi || hit > 0 {
+        let mid: num = floor!((lo + hi) / 2);
+        let probe: str = operators::join(PF_KEY, font_cap_chars[mid]);
+        if probe == want {
+            hit = mid;
+        } else {
+            if num(probe) < num(want) {
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+    }
+    if hit > 0 {
+        return font_cap_at[hit];
+    }
+    return 0;
+}
+
+/// One code point of `pf_text` starting at UTF-16 code unit `pf_i`: two code
+/// units when it is outside the basic plane, one otherwise, and the empty string
+/// past the end.
+pub fn text_unit(pf_text: str, pf_i: num) -> str warp {
+    let n: num = operators::length(pf_text);
+    if pf_i < 1 || pf_i > n {
+        return "";
+    }
+    let c: str = operators::letter_of(pf_i, pf_text);
+    if num(c) > num(ASTRAL_LO) && num(c) < num(ASTRAL_HI) && pf_i < n {
+        return operators::join(c, operators::letter_of(pf_i + 1, pf_text));
+    }
+    return c;
+}
+
+/// The primary row for one exact code point, or 0 when the font does not carry
+/// it. This is the core of every lookup: the text language only decides which
+/// code point a piece of text names.
+pub fn glyph_cp(pf_cp: num) -> num warp {
+    let key: str = token_of_cp(pf_cp);
+    if operators::length(key) == 0 {
+        return 0;
+    }
+    return find_glyph(key);
+}
+
+/// The glyph a piece of text starts with, read the way the renderer reads it:
+/// raw text through its case-folding default, `\cX` through the capital variant
+/// (falling back to the default), `\u{HEX}` through the exact code point. 0 when
+/// the text is empty, starts with a line break, or names something the font
+/// does not carry. A backslash that does not start an escape is the backslash
+/// glyph, and a malformed escape starts with the backslash glyph too.
 pub fn glyph_of(pf_text: str) -> num warp {
     if operators::length(pf_text) == 0 {
         return 0;
     }
-    let c: str = operators::letter_of(1, pf_text);
-    if num(c) > num(ASTRAL_LO) && num(c) < num(ASTRAL_HI) {
-        return find_glyph(operators::join(c, operators::letter_of(2, pf_text)));
+    let c: str = text_unit(pf_text, 1);
+    if c == "\n" || c == "\r" {
+        return 0;
     }
-    if c == "\\" {
-        return find_glyph(operators::join("\\c", operators::letter_of(2, pf_text)));
+    if c != "\\" {
+        return find_fold(c);
     }
-    return find_glyph(c);
+    let d: str = operators::letter_of(2, pf_text);
+    if d == "" {
+        return find_fold("\\");
+    }
+    if d == "c" || d == "C" {
+        let x: str = text_unit(pf_text, 3);
+        if x == "" {
+            return find_fold("\\");
+        }
+        let g: num = find_cap(x);
+        if g > 0 {
+            return g;
+        }
+        return find_fold(x);
+    }
+    if d == "n" || d == "N" {
+        return 0;
+    }
+    if d == "\\" {
+        return find_fold("\\");
+    }
+    if d == "u" || d == "U" {
+        if operators::letter_of(3, pf_text) != "{" {
+            return find_fold("\\");
+        }
+        let cp: num = code_at(pf_text, 4);
+        if cp >= 0 {
+            return glyph_cp(cp);
+        }
+        return find_fold("\\");
+    }
+    return find_fold("\\");
 }
 
 /// Which sheet page a glyph is on.
@@ -264,90 +465,145 @@ pub fn draw_text(pf_content: str, pf_x: num, pf_y: num, pf_em: num, pf_colour: s
     let py: num = pf_y;
     let i: num = 1;
     let n: num = operators::length(pf_content);
-    let cap: num = 0;
     repeat_until i > n {
-        let c: str = operators::letter_of(i, pf_content);
-        let step: num = 1;
-        let show: num = 1;
-        // A character outside the basic plane is two UTF-16 code units and this
-        // reads one at a time, so the pair is put back together: the key for
-        // such a glyph is the whole pair, and half of one is not a character.
-        if num(c) > num(ASTRAL_LO) && num(c) < num(ASTRAL_HI) {
-            c = operators::join(c, operators::letter_of(i + 1, pf_content));
-            step = 2;
-        }
-        // A string in raven can hold a real line break as easily as the two
-        // characters `\n`, and a line is written both ways, so both break.
-        if c == "\n" || c == "\r" {
-            px = pf_x;
-            py = py - lead;
-            cap = 0;
-            show = 0;
-        }
-        if c == "\\" {
-            // `letter_of` past the end is the empty string, so a trailing
-            // backslash falls through to being the backslash glyph.
-            let d: str = operators::letter_of(i + 1, pf_content);
-            if d == "c" || d == "C" {
-                cap = 1;
-                show = 0;
-                step = 2;
-            } else {
-                if d == "n" || d == "N" {
-                    px = pf_x;
-                    py = py - lead;
-                    cap = 0;
-                    show = 0;
-                    step = 2;
-                } else {
-                    if d == "\\" {
-                        step = 2;
+        let unit: str = text_unit(pf_content, i);
+        let step: num = operators::length(unit);
+        let g: num = 0;
+        let show: num = 0;
+        let no_search: num = 0;
+        let newline: num = 0;
+        if unit == "\n" || unit == "\r" {
+            newline = 1;
+            if unit == "\r" && operators::letter_of(i + 1, pf_content) == "\n" {
+                step += 1;
+            }
+        } else {
+            if unit == "\\" {
+                let d: str = operators::letter_of(i + 1, pf_content);
+                if d == "c" || d == "C" {
+                    let x: str = text_unit(pf_content, i + 2);
+                    if x == "" {
+                        show = 1;
+                        no_search = 1;
+                        g = find_fold("\\");
+                        step = 1;
+                    } else {
+                        g = find_cap(x);
+                        if g == 0 {
+                            g = find_fold(x);
+                        }
+                        show = 1;
+                        no_search = 1;
+                        step = 2 + operators::length(x);
                     }
-                }
-            }
-        }
-        if show == 1 {
-            // A ligature is a key of several characters that one glyph draws,
-            // and the longest key that starts here wins: `===` is its own key
-            // rather than `==` and then `=`. The search stops at an escape or a
-            // break, because neither can stand in a key, and at the end of the
-            // text.
-            //
-            // It also costs nothing for a character no key begins with, and a
-            // table with no ligatures has none: the keys are sorted, so the one
-            // after a character is that character again exactly when some
-            // longer key starts with it. A right single character is the whole
-            // test, and nothing is searched when it fails.
-            let key: str = c;
-            let held: num = cap;
-            if cap == 1 {
-                key = operators::join("\\c", c);
-            }
-            let g: num = find_glyph(key);
-            if held == 0 && step == 1 && c != "\\" && g > 0 && g < font_chars.len() && PF_LIG_MAX > 1 {
-                if operators::letter_of(1, font_chars[g + 1]) == c {
-                    let run: str = "";
-                    let k: num = 0;
-                    let stop: num = 0;
-                    repeat_until k >= PF_LIG_MAX || stop == 1 {
-                        let d: str = operators::letter_of(i + k, pf_content);
-                        if d == "" || d == "\\" || d == "\n" || d == "\r" {
-                            stop = 1;
+                } else {
+                    if d == "n" || d == "N" {
+                        newline = 1;
+                        step = 2;
+                    } else {
+                        if d == "\\" {
+                            show = 1;
+                            no_search = 1;
+                            g = find_fold("\\");
+                            step = 2;
                         } else {
-                            run = operators::join(run, d);
-                            k = k + 1;
-                            if k > 1 {
-                                let hit: num = find_glyph(run);
-                                if hit > 0 {
-                                    g = hit;
-                                    step = k;
+                            if d == "u" || d == "U" {
+                                if operators::letter_of(i + 2, pf_content) == "{" {
+                                    let j: num = i + 3;
+                                    let closed: num = 0;
+                                    repeat_until j > n || closed == 1 {
+                                        if operators::letter_of(j, pf_content) == "}" {
+                                            closed = 1;
+                                        } else {
+                                            j += 1;
+                                        }
+                                    }
+                                    let cp: num = -1;
+                                    if closed == 1 {
+                                        cp = code_at(pf_content, i + 3);
+                                    }
+                                    if cp >= 0 {
+                                        g = glyph_cp(cp);
+                                        show = 1;
+                                        no_search = 1;
+                                        step = j - i + 1;
+                                    } else {
+                                        show = 1;
+                                        no_search = 1;
+                                        g = find_fold("\\");
+                                        step = 1;
+                                    }
+                                } else {
+                                    show = 1;
+                                    no_search = 1;
+                                    g = find_fold("\\");
+                                    step = 1;
                                 }
+                            } else {
+                                // An unknown escape or a trailing backslash is
+                                // the backslash glyph; the next unit is read as
+                                // ordinary text.
+                                show = 1;
+                                no_search = 1;
+                                g = find_fold("\\");
+                                step = 1;
                             }
                         }
                     }
                 }
+            } else {
+                show = 1;
+                g = find_fold(unit);
             }
-            cap = 0;
+        }
+        if newline == 1 {
+            px = pf_x;
+            py = py - lead;
+        }
+        if show == 1 {
+            // A ligature is a key of several canonical tokens that one glyph
+            // draws, and the longest key that starts here wins. The search
+            // stops at an escape or a break, because neither can stand in a
+            // key, and at the end of the text. A table without ligatures has
+            // only seven-character primary keys, so the next row being longer
+            // than this one is the whole test, and nothing is searched when it
+            // fails.
+            if no_search == 0 && PF_LIG_MAX > 1 && FONT_LIG > 0 && g > 0 && g < font_chars.len() {
+                if operators::length(font_chars[g + 1]) > operators::length(font_chars[g]) {
+                    let best: num = 0;
+                    let best_step: num = step;
+                    let cand: str = font_chars[g];
+                    let k: num = 1;
+                    let pos: num = i + step;
+                    let stop: num = 0;
+                    repeat_until k >= PF_LIG_MAX || stop == 1 {
+                        let u: str = text_unit(pf_content, pos);
+                        if u == "" || u == "\\" || u == "\n" || u == "\r" {
+                            stop = 1;
+                        } else {
+                            let r: num = find_fold(u);
+                            if r == 0 {
+                                stop = 1;
+                            } else {
+                                cand = operators::join(cand, font_chars[r]);
+                                k += 1;
+                                pos += operators::length(u);
+                                if k > 1 {
+                                    let hit: num = find_glyph(cand);
+                                    if hit > 0 {
+                                        best = hit;
+                                        best_step = pos - i;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if best > 0 {
+                        g = best;
+                        step = best_step;
+                    }
+                }
+            }
             let adv: num = pf_em / 2;
             if g > 0 {
                 adv = font_adv[g] * scale;
@@ -381,7 +637,7 @@ pub fn stroke(pf_x0: num, pf_y0: num, pf_x1: num, pf_y1: num) warp {
 ///
 /// A cell is an index and nothing else: no lookup, no key, no string. That is the
 /// point of the table being an inventory rather than a dictionary, and it is what
-/// makes browsing fifteen thousand glyphs cost nothing.
+/// makes browsing all of a font's glyphs cost nothing.
 ///
 /// `pf_note` is a line drawn under the page in the accent ink; the empty string
 /// draws nothing. It is where a find says what it found.

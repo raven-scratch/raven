@@ -1,371 +1,206 @@
-# penfont — a text and glyph-sheet library for raven projects
+# penfont — text and a glyph sheet for raven projects
 
-Scratch has no text primitive. A costume cannot carry `<text>`, the pen draws a
-line and **has no fill block at all**, so there is nothing to draw a character
-with that is not a picture of one. This library draws characters as ink: every
-glyph of a real font, filled in one horizontal line per scan row, from tables the
-project carries in its own arena. Chinese, Japanese and Korean, Latin, symbols
-and the Nerd Font icons — 35,592 glyphs in all, and a project takes the sets it
-draws — and the project never sees a font file, an outline or a curve.
+Scratch has no text primitive. The pen draws lines and has no fill block, so
+this library precomputes a font's outlines into horizontal pen spans and emits
+them as a raven module. A project then draws arbitrary text and browses the
+font's complete inventory as a sheet, without carrying outlines or font files
+into Scratch.
 
-Two things come out of it. **Text**, laid out and wrapped, at any size and in any
-colour. And the **sheet**: every glyph the table has, twelve by eight to a page,
-with a **find** that searches the table and turns to the page a character is on.
+The table is the **complete cmap inventory of the font chain you configure**:
+there is no charset list and no subsetting option. If a configured font maps a
+code point, the table has its glyph; a character the fonts do not map advances
+half an em and draws nothing. Runtime text is looked up by code point, so the
+engine does not contain a fixed alphabet either.
 
-## Installing it
-
-Two files and one command. `font2vm.py` writes both, so installing is the same
-command as updating:
+## Install
 
 ```sh
-python lib/penfont/font2vm.py --project path/to/your/project
+python lib/penfont/font2vm.py --project path/to/project
 ```
 
-That writes
+This writes two files:
 
 ```
-path/to/your/project/src/penfont/font.rav      the glyph table
-path/to/your/project/src/penfont/engine.rav    this library
+path/to/project/src/penfont/font.rav      generated tables
+path/to/project/src/penfont/engine.rav    copy of lib/penfont/engine.rav
 ```
 
-Then, in the sprite that draws:
+Re-run the same command to update the engine or regenerate the tables. The
+generator needs Python with `fontTools`; `--stats` and `--stage` also need
+Pillow. `--out DIR` writes the same two files to a module directory instead of
+`--project`.
+
+A minimal sprite:
 
 ```rav
 use penfont::engine;
 
 sprite "Text" {
-    costume "blank" = "assets/blank.svg";   // one unit square, transparent
+    costume "blank" = "assets/blank.svg";   // one-unit, transparent
 
-    var ink: str = "#1f2430";
+    fn paint() warp {
+        pen::clear();
+        draw_text("\\cHello, 世界", -224, 120, 34, "#1f2430", 448);
+    }
 
     on flag_clicked {
         looks::hide();
-        pen::clear();
-        draw_text("\\cHello, 世界", -224, 120, 34, ink, 448);
+        paint();
     }
 }
 ```
 
-The sprite has to exist and has to be hidden — the pen draws wherever a sprite
-is, and a sprite is the only thing that has one — but a one-unit transparent
-costume is all it needs to wear.
+The sprite must exist and be hidden; the pen belongs to the sprite.
 
-## What you get
+## API
 
 | | |
 | --- | --- |
-| `draw_text(content, x, y, em, colour, wide)` | a block of text from the top-left of its first baseline, wrapped inside `wide` (0 is no wrap) |
-| `draw_sheet(page, mark, note, colour, accent)` | one page of the glyph sheet; `mark` is a glyph index to ring, `note` a line to print under it |
-| `glyph(g, x, y, em, colour)` | one glyph by index |
-| `ink_glyph(g, x, y, scale, pen)` | the same, with the scale and the pen width already worked out — the one to call in a loop |
-| `stroke_width(em)` | the pen width a size wants |
-| `find_glyph(key)` | the index of a key, or 0 |
-| `glyph_of(text)` | the index of the glyph a piece of text starts with, reading `\c` |
-| `glyph_page(g)` / `sheet_pages()` | which page a glyph is on, and how many there are |
-| `PF_EDGE_X`, `PF_EDGE_Y` | the box the pen may be moved inside |
-| `PF_LEAD` | baseline to baseline, in ems |
-| `PF_LIG_MAX` | how long a key `draw_text` looks for, which is the longest ligature the table carries |
-| `PF_COLS`, `PF_ROWS`, `PF_CELL`, `PF_STEP`, `PF_SHEET_LEFT`, `PF_SHEET_TOP`, `PF_SHEET_EM` | the sheet's geometry |
-| `FONT_ROWS`, `FONT_CAP` | the table's: scan rows to the em, and the capital's ink height in the same units |
+| `draw_text(content, x, y, em, colour, wide)` | draw a block of text from the baseline origin; `wide` is the wrap measure (`0` disables wrapping) |
+| `draw_sheet(page, mark, note, colour, accent)` | draw 96 table rows for `page`; `mark` rings a 1-based glyph index, `note` prints a line below |
+| `glyph(g, x, y, em, colour)` | draw one 1-based table row |
+| `ink_glyph(g, x, y, scale, pen)` | draw a row with scale and pen width already computed |
+| `stroke_width(em)` | pen width for an em size |
+| `stroke(x0, y0, x1, y1)` | one pen segment |
+| `glyph_cp(cp)` | row for one exact Unicode scalar, or `0` |
+| `glyph_of(text)` | row for the first unit of runtime text, using the text language below |
+| `find_glyph(token)` | row for a canonical token such as `g0000041`, or `0` |
+| `find_fold(char)`, `find_cap(char)` | alias lookups used by the text walker |
+| `glyph_page(g)`, `sheet_pages()` | sheet page geometry |
+| `token_of_cp`, `code_at`, `hex_digit`, `text_unit` | text scanner helpers |
+| `PF_EDGE_X`, `PF_EDGE_Y` | mask box the pen moves inside |
+| `PF_LEAD` | baseline-to-baseline distance in ems |
+| `PF_LIG_MAX` | longest ligature search, in code points |
+| `PF_COLS`, `PF_ROWS`, `PF_SHEET_CELLS`, `PF_CELL`, `PF_STEP`, `PF_SHEET_LEFT`, `PF_SHEET_TOP`, `PF_SHEET_EM` | sheet layout |
+| `FONT_ROWS`, `FONT_CAP`, `FONT_LIG` | scan rows per em, capital ink height, and whether the table carries ligatures |
 
-`em` is the size of the em box in stage units, which is what the font's numbers
-are fractions of — a CJK glyph is about 0.88 em of ink, a Latin cap about 0.7.
-The stage is 480 by 360, so 16 to 48 is the useful range.
+`em` is the em size in stage units. A capital of `h` units is an em of
+`h * FONT_ROWS / FONT_CAP`.
 
-`FONT_ROWS` and `FONT_CAP` are the pair that lets you size text by its
-*capitals* instead of by its em, which is what a layout usually wants: a capital
-`size` units tall is an em of `size * FONT_ROWS / FONT_CAP`, and an advance is
-that many rows over. Chess sizes everything that way.
+## Runtime text language
 
-Everything the library exports is named so that a project cannot already be
-using the name: `pf_` on a parameter, `PF_` on a constant. That is not tidiness.
-A module is compiled into each target that uses it, and neither a parameter nor a
-constant keeps its own name there — see the note at the end of this file.
-
-## The text language
-
-Scratch compares two strings case-insensitively — `A` is `a` — so a table cannot
-be keyed on the character. A capital is marked in the text instead:
+Scratch string comparison is case-insensitive, so the table uses canonical
+keys and the runtime text carries the case and code-point intent explicitly:
 
 ```
-\cH     a capital H
-\\      a literal backslash
-\n      a line break, and a real newline in the string does the same
+raw character   default glyph of its case group (A draws the default "a")
+\cH             capital variant of H (falls back to the default when absent)
+\u{41}          exactly U+0041; 1–6 hexadecimal digits, so \u{1F600} and BMP
+                characters outside the font's basic range are addressed directly
+\\              a literal backslash
+\n              a line break; a real newline does the same (CRLF counts once)
 ```
 
-A character the font does not carry advances half an em and draws nothing, so a
-missing glyph leaves a gap rather than a hole in the line.
+A malformed or unknown escape draws the backslash glyph and leaves the
+following characters to be read normally. A character missing from the table
+advances half an em and draws nothing.
 
-The table is keyed on the lowercased string, and the lookup spells the key with a
-sentinel character in front. Scratch's own comparison reads a string that looks
-like a number as that number, and the font carries the digits `0`…`9` beside its
-hex ligatures `0x0`…`0xf`: to Scratch, `0` and `0x0` are one key and `0x3` sorts
-after `1`, which is not the order the table is sorted in, so a lookup on the raw
-keys finds the wrong row — `0x3231` came out `0x30x20x30x1`. The sentinel is on
-both sides, so it changes neither the order nor the match; `find_glyph` in
-`engine.rav` has the whole story.
+The text language is processed at run time, so any character in the installed
+table can be placed in a run-time answer or string literal; the project does
+not need a glyph-specific macro or variable.
 
-The text language stops there: `draw_text` draws the first face and nothing else.
-A second face or a different typography is a `find_glyph` and an `ink_glyph` of
-your own, which is what chess does — see **A second face** below.
+## Tables and lookup
 
-## Ligatures, which the font brings and the table carries
+A canonical token is `g` followed by seven decimal digits, e.g. `g0000041`
+(U+0041). Tokens are case-invariant and sort in code-point order, which is the
+order `font_chars` uses.
 
-A programming font draws `->`, `==` and `<=>` as one glyph each, which is what
-its `calt` feature is for, and a text font draws `fi` and `fl` the same way. It
-also draws things that are not arithmetic at all: Maple Mono turns `[ERROR]`,
-`[WARN]` and `[TODO]` into coloured labels, and `todo))` into one. A table built
-with `--ligatures` carries all of it: the key is the whole sequence, and what the
-font draws for that sequence — one glyph or several; Cascadia Code's `->` is a
-hyphen half and a greater half, and neither means anything alone — is composed
-into one run of ink at the pen positions the font gives each part. The advance is
-the width of the sequence rather than of any one glyph. `draw_text` then takes
-the longest key that begins where it is — `===` is its own key rather than `==`
-and then `=`, and `[ERROR]` beats `[` — and a table built without the flag simply
-has none of those keys and draws every character on its own.
+`font.rav` contains:
 
-Nothing is written down in `font2vm.py` for this. The sequences are read out of
-the font's GSUB table: each rule names the glyphs it matches, that is a
-candidate, and the candidates are shaped and the ones that come back as a single
-inked glyph are the ligatures. A font that draws `-------` does it by extending
-the run it has already drawn, so the rules are read again with every ligature
-found so far standing for the characters it replaced, until a pass learns
-nothing. That is what makes a chain of rules come out as one key, and it is why
-the table carries what the font actually does, down to the oddities — Maple
-Mono's `>>` only ligates when something follows it, because that is what its own
-rules say.
+- `font_chars`, `font_at`, `font_runs`, `font_adv`, `font_run`: one row per
+  code point and optional ligature, with runs stored as three numbers
+  `(row, first column, past-last column)`, 48 scan rows per em.
+- `font_fold_chars` / `font_fold_at`: raw character to the default row of its
+  Unicode lowercase group.
+- `font_cap_chars` / `font_cap_at`: `\c` alias to the group's capital row.
+- `FONT_ROWS`, `FONT_CAP`, `FONT_LIG`.
 
-Which features carry ligatures is `--features`, and the default is the four a
-reader expects: `rlig`, `clig`, `liga`, `calt`. A font's stylistic sets and
-character variants are the same mechanism, so `--features calt,ss01,cv63` is how
-a project asks for that font's own alternatives in its text; the order is the
-order they are applied, and the last one to draw a sequence wins.
+Lookup tables are sorted in Scratch's case-folded UTF-16 comparison order.
+Each comparison is wrapped with the `PF_KEY` (`!`) sentinel on both sides so a
+key such as `0` is compared as text, never as a number. Lookups are binary
+search, not contains or index scans.
 
-`PF_LIG_MAX` in `engine.rav` is how long that search is allowed to be, and the
-generator reads the number out of the engine rather than keeping one of its own,
-so the longest key it writes is the longest key the reader looks for. The default
-16 covers a label like `[CRITICAL]`; a ligature longer than that is not carried,
-because a key nobody looks for would be a lie.
-
-The search is free on a table that has no ligatures at all, and cheap on one that
-has a few. The keys are sorted, so the key after a character is that character
-again exactly when some longer key begins with it; one comparison against the
-next key decides whether to look at all. A table with no ligatures never passes
-it, and neither does an ideograph or a space in a table that has them, so the
-lookahead runs only where a ligature could start. A project that wants the
-search gone entirely sets `PF_LIG_MAX` to 1.
-
-Ligatures are also the one thing `font2vm.py --stage` cannot hold against
-FreeType, because the PIL here has no shaper: it draws the characters a ligature
-stands for apart. That check excludes the ligature ink and says how much it
-excluded; `examples/raven/penfont/tools/check.mjs` is what drives the built
-project through a real Scratch VM and checks the ligatures there.
-
-## A variable font, and pinning it
-
-A variable font is one file with a weight, a width or a slant as an *axis*
-rather than as a family of files. `--instance wght=700` pins it: the tool asks
-`fontTools` for that instance and builds the table from the outlines it draws,
-so the project carries one weight and not the axis. `--axes` prints what the
-fonts have and gives up, named instances included, which is how to find out what
-to ask for:
+## Generator
 
 ```sh
-python lib/penfont/font2vm.py --set maple --font MapleMono[wght].ttf --axes
-python lib/penfont/font2vm.py --project myproj --font MapleMono[wght].ttf \
-  --instance wght=700 --ligatures
+python lib/penfont/font2vm.py --project DIR [options]
+python lib/penfont/font2vm.py --out DIR [options]
 ```
 
-An axis the font does not have is left alone, so a chain of a variable font and
-the static font behind it can take the same `--instance` and only the one it is
-meant for moves. `--stats` and `--stage` pin the file the same way in PIL, so
-the FreeType side of those checks draws the instance the tables were built from.
-
-## The box, which is the part that bites
-
-Scratch does not clip a sprite asked to move past the edge of the stage: it
-**moves it back**. A run drawn from x = 300 is not a run whose end is off-stage,
-it is a run drawn at x = 225 — and a glyph whose rows reach past the edge piles
-all of those rows onto the same column, which is a smear, not a letter.
-
-This library cuts every run at `PF_EDGE_X` by `PF_EDGE_Y` first, so it never asks for a
-position the fence will not give it. Those 225 by 165 are the *tightest* fence a
-costume can give, not the widest — the stage half-width is 240 and Scratch takes
-at least 15 off it once a costume is 30 units across — so a page inside this box
-fits whatever the sprite is wearing. Keep your own layout inside it too, and if
-your page can grow, `font2vm.py --stage` will tell you when it leaves.
-
-## A second face, which is how bold works
-
-`--bold PATH` builds a second font into the same table, under keys that are the
-ordinary key with `\b` in front of it. So a bold `H` is `\b\cH`, the bold space
-is `\b `, and a caller that builds its own keys gets both faces from one search
-and one install — the engine itself needs to know nothing about it.
-
-Chess uses that for its two weights: it walks a string, decides a character's key
-from the case and weight the run is in, and calls `find_glyph` and `ink_glyph`
-itself, because it needs a line centred on a point, sized by its capitals, and
-styled by escapes in the text. That is the shape to copy when `draw_text` is not
-what you want: the table and the pen are the library, and the typography is
-yours.
-
-## Two things that will bite you, and what to do about them
-
-**A module procedure's parameter is not safe from your names.** A module is
-compiled into each target that uses it, and neither a parameter nor a constant
-survives that as its own: if the sprite that draws has `var text` and the
-procedure takes a parameter called `text`, the procedure gets *your* text,
-silently, and a project with its own `EDGE_X` collides with the library's. Every
-parameter here is spelled `pf_something` and every constant `PF_something` for
-that reason, with the table's own `FONT_*` names kept distinct for the same
-reason. When you write a module of your own, do the same.
-
-**A non-`pub` item in a module is dropped.** `pub proc stroke_width` and not
-`proc stroke_width`, or the rest of the module cannot call it. The same goes for
-`var`, `const`, `fn` and `macro`.
-
-## The generator
-
-```
-python lib/penfont/font2vm.py --project DIR      install into DIR/src/penfont
-python lib/penfont/font2vm.py --out DIR          install into DIR instead
-python lib/penfont/font2vm.py --stats            check a sample of glyphs, write nothing
-python lib/penfont/font2vm.py --stage PREFIX     render the page and check it against FreeType
-python lib/penfont/font2vm.py --preview OUT.png  just draw the page
-```
-
-| | |
+| option | effect |
 | --- | --- |
-| `--set maple` \| `yahei` | which font chain to build from (default `maple`) |
-| `--font PATH`, `--face N` | a first font in place of the set's own |
-| `--fonts A.ttf,B.ttc:2` | the whole chain, which is also how to have exactly one font |
-| `--bold PATH[:FACE]` | a second face, keyed under `\b` |
-| `--instance TAG=VAL,…` | pin a variable font to a point on its axes |
-| `--axes` | print the fonts' axes and named instances, and write nothing |
-| `--charset a,b,c` | which glyph sets to take (default `all`) |
-| `--ligatures` | add the font's own ligatures, keyed by the sequence |
-| `--features TAG,…` | which OpenType features carry ligatures (default `rlig,clig,liga,calt`) |
-| `--list-charsets` | print them all, with the size this font gives each |
-| `--text "…"`, `--chars-file FILE` | characters of your own to add |
-| `--lay FILE` | the raven file holding your page's layout, for the three checks |
+| `--project DIR` | install into `DIR/src/penfont` |
+| `--out DIR` | install into `DIR` instead |
+| `--fonts "A.ttf,B.ttc:2"` | the whole fallback chain; the first font owning a code point draws it |
+| `--font PATH`, `--face N` | replace the first chain entry |
+| `--set maple\|yahei` | choose a built-in font chain preset (default `maple`) |
+| `--instance TAG=VAL,...` | pin a variable font instance before building |
+| `--axes` | print axes/named instances and exit |
+| `--ligatures` | add the first font's GSUB ligatures as extra rows |
+| `--features TAG,...` | OpenType features to read for ligatures (default `rlig,clig,liga,calt`) |
+| `--name NAME` | name in the generated header |
+| `--lay FILE` | layout file for `--stats`/`--stage`/`--preview`; default `<project>/src/sprites/text.rav` |
+| `--engine FILE` | engine file to copy/read constants from |
+| `--stats` | compare a sample of table glyphs against FreeType; writes nothing |
+| `--stage PREFIX` | render the layout text to `PREFIX-tables.png`, `PREFIX-freetype.png` and `PREFIX.gray`; fails if ink leaves the pen box |
+| `--preview PNG` | render the layout text from tables only |
+| `--size N` | override layout size for the three checks |
 
-## Choosing the glyphs, which is choosing the size
+There is no charset selection, glyph-set option, `--bold`, `--chars-file` or
+text subsetting: every configured font's mapped code points are included.
+The built-in `maple` and `yahei` presets carry machine-specific font paths
+from the development environment; on another machine pass `--fonts` (or
+`--font`) with the font files available there.
 
-A project that sets one language should not carry the glyphs of four, so what
-goes in the table is a list of named **sets** and `--charset` is which of them to
-take. Twenty sets, each one block of characters a project either needs or does
-not:
+The `--lay` file supplies the layout constants it reads: `LEFT`, `TOP`, `CAP`,
+`size`, `ink`, `limit`, `accent`, `text`; it may use `const`, `var` or `let`.
+`--stage` does not pass ligature ink through FreeType (Pillow has no shaper),
+so it excludes ligature rows from that comparison and reports how many; the
+project's VM checker is where ligature rows are verified end to end.
 
-| set | | set | |
-| --- | --- | --- | --- |
-| `ascii` 95 | printable ASCII | `jis1` 3,486 | JIS X 0208 level 1, the Japanese common kanji |
-| `latin1` 96 | Latin-1 | `jis2` 3,390 | JIS X 0208 level 2 |
-| `punct` 131 | general punctuation, currency, letterlike | `hangul` 3,185 | KS X 1001 hangul |
-| `maths` 116 | arrows, operators, technical | `hanja` 4,888 | KS X 1001 hanja |
-| `shapes` 335 | box drawing, blocks, geometric, dingbats | `gb1` 3,755 | GB 2312 level 1, simplified common |
-| `fullwidth` 154 | halfwidth and fullwidth forms | `gb2` 3,651 | GB 2312 level 2 and symbols |
-| `cjkpunct` 211 | CJK punctuation and compatibility | `big5-1` 5,495 | Big5 level 1, traditional common |
-| `kana` 189 | hiragana and katakana | `big5-2` 7,689 | Big5 level 2 |
-| `bopomofo` 43 | bopomofo | `ideographs` 20,976 | every CJK ideograph the font has |
-| `jamo` 94 | hangul compatibility jamo | | |
+## Ligatures
 
-and thirteen more for the icons a Nerd Font adds, which are one set per upstream
-family so a project pays only for the family it draws:
+With `--ligatures`, the generator reads the first font's GSUB rules, composes
+rows whose keys are the concatenation of the sequence's canonical tokens, and
+stores the whole sequence's advance and runs. No sequences are hardcoded. The
+engine searches only when `FONT_LIG` is non-zero and `PF_LIG_MAX > 1`, takes
+the longest match at the current position, and never starts a ligature at an
+escape or line break. The generator reads `PF_LIG_MAX` from `engine.rav` so it
+cannot write a key longer than the reader searches for. Set `PF_LIG_MAX` to 1
+in a project to disable ligature matching without changing the table.
 
-| set | | set | |
-| --- | --- | --- | --- |
-| `nf-md` 6,880 | Material Design Icons | `nf-seti` 191 | Seti-UI and Custom |
-| `nf-fa` 1,487 | Font Awesome | `nf-fae` 170 | Font Awesome Extension |
-| `nf-dev` 496 | Devicons | `nf-logos` 130 | Font Logos |
-| `nf-cod` 438 | Codicons | `nf-ple` 40 | Powerline Extra Symbols |
-| `nf-oct` 308 | Octicons | `nf-pom` 11 | Pomicons |
-| `nf-weather` 228 | Weather Icons | `nf-extra` 12 | Fira Code progress indicators |
-| | | `nf-iec` 5 | IEC power symbols |
+## Layout, wrapping and limits
 
-The counts are Maple Mono NF CN's; `--list-charsets` prints the same table for
-whatever font you point it at. The icon sets overlap, because the families do:
-`nf-fa` reaches from `0xED00` to `0xF2FF` and so crosses `nf-weather`, `nf-dev`
-and `nf-cod`, and the range in an `nf-` name is the upstream range rather than a
-claim of disjointness.
+The pen can only move inside `PF_EDGE_X` by `PF_EDGE_Y` (225 by 165 stage
+units). The engine cuts each run to that box. A run narrower than the pen is
+drawn as a short dot, and the pen width is `max(1, ceil(em / FONT_ROWS))`.
 
-Bundles name several at once, which is what a project usually wants:
+Text wraps between any two code units when the next glyph would cross `wide`;
+there is no word-boundary or line-break algorithm. Missing glyphs advance half
+an em. There is no kerning, no hinting beyond the 48-row reference raster, and
+one configured font chain/size/colour per call. A second weight or style is a
+separate generated table/module.
 
-| bundle | | size |
-| --- | --- | --- |
-| `basic` | ASCII, Latin-1 and the punctuation a line of English needs | 322 |
-| `latin` | plus the symbols a Latin page uses | 773 |
-| `korean` | the Latin sets plus fullwidth forms, CJK punctuation and hangul | 3,738 |
-| `japanese` | plus kana and the common kanji | 4,407 |
-| `chinese` | plus the simplified and traditional common sets | 7,953 |
-| `hanzi` | the common Chinese sets, both scripts, both levels | 15,964 |
-| `cjk` | everything CJK | 20,541 |
-| `icons` | every Nerd Font icon set, the basic plane and the supplementary one | 10,384 |
-| `all` | everything, icons included | 35,592 |
+## Module naming
 
-Sizes are the *union*, not the sum: every CJK set carries the same punctuation,
-and what a reader wants to know is how big the table will be. The table is
-roughly 1.3 KB a glyph, so `basic` is about 400 KB and the whole Chinese
-inventory about 20 MB; the demo takes `chinese,japanese,korean,nf-dev` and its
-own icons, which is 12,373 glyphs and 16 MB.
+A raven module is compiled into each target that uses it, and a target's own
+variable can shadow a procedure parameter with the same name. Every engine
+parameter is therefore prefixed `pf_`, every engine constant `PF_`, and every
+generated table name `FONT_`/`font_`. Public items are required for module
+items; a private item is not exported and is diagnosed.
 
-Every icon family but one lives in the basic plane. `nf-md` is the one that does
-not, and that is where Scratch stops being free. A Scratch string is a sequence
-of UTF-16 code units, so one of those characters is *two* of them, `letter of`
-hands back one code unit, and a table lookup on half a character finds nothing. `font2vm.py`
-keeps the character whole in the keys — it sorts in the same code-unit order
-Scratch compares in, so the binary search still holds — and `draw_text` and
-`glyph_of` in `engine.rav`, and the copy of `walk` in a project's checker,
-recognise a high surrogate followed by a low one and look up the pair as one
-character. A lone surrogate is refused by the generator rather than written as
-half a glyph.
-
-`--chars-file` is the other way to say what a project draws, and it is what a
-project with a handful of icons should use rather than a whole family: the demo
-here takes `chinese,japanese,korean,nf-dev` and its `icons.txt`, which is twelve
-icons and not the 6,880 of a set.
-
-ASCII is in every table whatever you ask for — a table with no space, no digit
-and no full stop cannot set a line, and it is 95 glyphs. That also makes
-`--charset ascii` the smallest table there is, which is what chess takes: two
-weights of the 95 printable characters, 106 KB.
-
-The three checks read `--lay`, a raven file holding `const LEFT`, `const TOP`,
-`const CAP`, `var size`, `var limit`, `var ink` and `var text`, so that the page
-they check is the page your project draws rather than a copy of the numbers:
+## Checking
 
 ```sh
-python lib/penfont/font2vm.py --project myproj --stats
-python lib/penfont/font2vm.py --project myproj --stage myproj/dist/page
+python lib/penfont/font2vm.py --project examples/raven/penfont --stats
+python lib/penfont/font2vm.py --project examples/raven/penfont \
+  --ligatures --stage examples/raven/penfont/dist/page
+cargo run -p raven -- check -m examples/raven/penfont/raven.toml
+cargo run -p raven -- build -m examples/raven/penfont/raven.toml --debug
+node examples/raven/penfont/tools/check.mjs
 ```
 
-`--stats` rasterises a sample of glyphs from the runs and again through FreeType
-and reports how much of the two shapes is the same. `--stage` renders the whole
-page twice, from the tables and through FreeType, refuses to pass if the ink
-leaves the box, and writes `PREFIX-tables.png` and `PREFIX-freetype.png` to look
-at. `PREFIX.gray` is the raw page, which is what a check that runs the built
-project in a real Scratch VM compares its own stage against —
-`examples/raven/penfont/tools/check.mjs` is that check, and it is worth copying
-into your project too.
-
-## What it does not do
-
-* **No wrapping at word boundaries.** A line breaks between any two characters,
-  which is what Chinese wants and is all English gets.
-* **No kerning.** The pen moves by the glyph's own advance and no other
-  correction.
-* **One weight and one slope.** A bold or italic face is a second `--set`.
-* **No hinting.** The raster is what the outlines say at 48 rows to the em.
-* **No alternates and no contextual styling.** A font's stylistic sets (`ss01`,
-  `cv01`) and its localized forms are off unless `--features` asks for them, and
-  only the ligature features are read at all: `--ligatures` without a
-  `--features` carries `rlig`, `clig`, `liga` and `calt` and nothing else.
-
-## Where the numbers are
-
-`FONT_ROWS` is in the generated `font.rav`: 48 scan rows to the em, one unit per
-row, so drawing at size S scales every span by S/48. A run is three numbers — its
-row, the first column of its ink, and the column past the last one — and
-`font_at`, `font_runs` and `font_adv` are a glyph each. `font_chars` is the key
-of every glyph, sorted by the lowercased key, which is the order `find_glyph`'s
-sentinel-prefixed comparison puts it in and what makes the binary search over it
-correct and the sheet's pages the inventory order.
+`--stage` must precede the VM check: `check.mjs` compares the Stage drawn by
+the real Scratch VM with `dist/page.gray` produced by `--stage` (and also
+compares recorded lines with the tables and script-side text handling). The
+demo README covers the example's keys and checks.
