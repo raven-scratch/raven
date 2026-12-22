@@ -23,12 +23,13 @@ sprite "Text" {
     const CAP: num = 0.9;
 
     /// The line being drawn, in the escape language the engine reads — raw
-    /// characters use their default (lowercase) glyph, `\c` selects the
+    /// ASCII uppercase letters are told from lowercase through `case`, other
+    /// raw characters use their default (lowercase) glyph, `\c` selects the
     /// capital, `\u{HEX}` draws an exact code point, `\\` is a backslash and
     /// `\n` or a real newline breaks the line. The last line is a ligature
     /// sample: when the table was built with `--ligatures`, the engine draws
     /// the longest sequence that starts where it is.
-    let text: str = "\\cThe quick brown fox\n简体中文：规范汉字\n繁體中文：常用國字\n한국어: 가나다라마바사\n記号: ←↑→↓ ∞ ★ ☆ ① 󰒓 󰉋 󰈙 󰊤  \n-> ==> <=> ... [TODO]";
+    let text: str = "The Quick Brown Fox\n简体中文：规范汉字\n繁體中文：常用國字\n한국어: 가나다라마바사\n記号: ←↑→↓ ∞ ★ ☆ ① 󰒓 󰉋 󰈙 󰊤  \n-> ==> <=> ... [TODO]";
 
     /// The em size in stage units, the ink, and how wide a line may get before
     /// it wraps. The wrap counts a glyph's whole advance, so no character is put
@@ -41,7 +42,7 @@ sprite "Text" {
     /// the font carries and the icons; the later lines are longer than the
     /// stage, so they wrap and the tail of the page is cut at the box.
     let samples: list<str> = [
-        "\\cThe quick brown fox\n简体中文：规范汉字\n繁體中文：常用國字\n한국어: 가나다라마바사\n記号: ←↑→↓ ∞ ★ ☆ ①",
+        "The Quick Brown Fox\n简体中文：规范汉字\n繁體中文：常用國字\n한국어: 가나다라마바사\n記号: ←↑→↓ ∞ ★ ☆ ①",
         "简体中文：规范汉字，一二三四五六七八九十，天地人和，風雲龍鳳。",
         "繁體中文：常用國字標準字體，壹貳參肆伍陸柒捌玖拾，臺灣香港。",
         "日本語：ひらがな カタカナ 常用漢字、東京大阪名古屋。",
@@ -52,7 +53,7 @@ sprite "Text" {
         "\\cLabels: [TRACE] [DEBUG] [INFO] [WARN] [ERROR] [FATAL] [TODO] [FIXME] [NOTE] [HACK] [MARK]",
         "\\cNumbers: 0 1 2 3 0x0 0x1 0x3231 0xdeadbeef 3x2 42 1000 1e3",
         "\\cExact code points: \\u{41} \\u{4e2d} \\u{1F600} (astral and missing glyphs alike)",
-        "\\cCase defaults: A B C ... a b c, and the capitals: \\cA \\cB \\cC",
+        "Raw case: A a B b C c Ω ω; explicit: \\cA \\cB \\cC; exact: \\u{41} \\u{61}",
         "\\cA capital starts with \\c\\c, a backslash is \\\\, and \\n breaks the line."
     ];
 

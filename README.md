@@ -291,30 +291,38 @@ raven check       # parse, resolve, type check, expand
 raven build       # dist/hello.sb3
 ```
 
-[`examples/raven/tetris`](examples/raven/tetris) is the worked example: a complete
-game, drawn with the pen by one sprite, whose README explains the same ideas at
-the size of a real program. [`examples/raven/sudoku`](examples/raven/sudoku) is the
-second one, and the one to read for a generator: it builds each puzzle as you ask
-for it, by a construction that makes the result solvable with naked and hidden
-singles alone, so a player never has to guess — and a check that runs the project
-in a real Scratch VM solves what it deals with a solver written outside it.
-
-[`lib/penfont`](lib/penfont) is a library rather than an example, and the one to
-reach for when a project needs something Scratch does not have. Scratch's pen
-draws a line and has no fill block, and a costume cannot carry `<text>`, so there
-is no text primitive at all; this draws characters as ink — Chinese, Japanese,
-Korean, Latin, symbols and icons, filled in one line per scan row, from tables a
-Python tool generates into the project's own arena, with a glyph sheet you can
-page through and search. One command installs it into any project, and
-`--charset` decides which glyph sets it carries, so a project that sets English
-is 322 glyphs, one that sets the common Chinese is 15,964, and the Nerd Font
-icons are thirteen sets of their own:
+`examples/raven` has two maintained examples. [`examples/raven/penfont`](examples/raven/penfont)
+is the worked example for [`lib/penfont`](lib/penfont): Scratch's pen draws a line
+and has no fill block, and a costume cannot carry `<text>`, so this draws
+characters as ink — Chinese, Japanese, Korean, Latin, symbols and icons, filled
+in one line per scan row — from a table generated out of the complete `cmap` of
+the configured font chain, with a glyph sheet you can page through and search.
+There is no charset option: every mapped code point is carried, and a character
+the fonts do not map advances half an em. Raw ASCII capitals are resolved through
+`lib/case`; `\cH` and `\u{...}` remain for explicit glyph choices. One command
+installs the engine, the table, and the `case` dependency into any project:
 
 ```sh
-python lib/penfont/font2vm.py --project path/to/your/project --charset basic
+python lib/penfont/font2vm.py --project path/to/your/project --ligatures
 ```
 
-[`examples/raven/penfont`](examples/raven/penfont) is its demo.
+[`examples/raven/case`](examples/raven/case) is the worked example for
+[`lib/case`](lib/case), drawn with `lib/penfont`: Scratch's `=` folds case, so
+it asks the runtime for a character's case through costume names matched
+exactly, compares `Raven` with `raven` and `RAVEN`, and prints the case-sensitive
+key, first code, and two case-specific searches on the Stage. Its README covers
+the controls and the real-VM check.
+
+Both examples build and check the same way:
+
+```sh
+cargo run -p raven -- check -m examples/raven/penfont/raven.toml
+cargo run -p raven -- build -m examples/raven/penfont/raven.toml --debug
+node examples/raven/penfont/tools/check.mjs
+cargo run -p raven -- check -m examples/raven/case/raven.toml
+cargo run -p raven -- build -m examples/raven/case/raven.toml --debug
+node examples/raven/case/tools/check.mjs
+```
 
 ## Documentation
 

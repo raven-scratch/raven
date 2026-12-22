@@ -1,0 +1,181 @@
+// case — the demo for `lib/case`, drawn by `lib/penfont`.
+//
+// Scratch's `=` folds case, so "Raven" and "raven" are one string to it.
+// `case::engine` resolves the case through costume names; `penfont` calls that
+// same module whenever it sees a raw ASCII uppercase letter, so the page below
+// is both a case demo and a live test of the penfont/case connection.
+//
+// Type a word (click or Space), or press 1-4 to cycle preloaded inputs. The
+// comparison target is always "Raven".
+
+use penfont::engine;
+use case::engine;
+
+sprite "Case" {
+    const LEFT: num = -224;
+    const TOP: num = 152;
+    const CAP: num = 0.9;
+
+    let cf_given: str = "Raven";
+    let cf_shown: str = "Raven";
+    let cf_target: str = "Raven";
+    let cf_haystack: str = "Case matters: Raven flies; raven does not.";
+
+    let cf_exact: bool = false;
+    let cf_key: str = "";
+    let cf_code: num = 0;
+    let cf_found_upper: num = 0;
+    let cf_found_lower: num = 0;
+    let cf_pick: num = 1;
+
+    let cf_presets: list<str> = ["Raven", "raven", "RAVEN", "Ravens"];
+
+    let cf_ink: str = "#1f2430";
+    let cf_muted: str = "#6b7280";
+    let cf_accent: str = "#b02a2a";
+    let cf_rule: str = "#c9c0aa";
+
+    broadcast "redraw";
+
+    // Each macro lives in its own function so the macro's temporary locals
+    // cannot collide with another macro's; every target-side name is `cf_`.
+    fn measure_exact() warp {
+        cs_eq!(cf_given, cf_target, cf_exact);
+    }
+
+    fn measure_key() warp {
+        cs_fold!(cf_given, cf_key);
+    }
+
+    fn measure_code() warp {
+        cf_code = 0;
+        if operators::length(cf_given) > 0 {
+            let cf_first: str = operators::letter_of(1, cf_given);
+            cs_code!(cf_first, cf_code);
+        }
+    }
+
+    fn measure_find_upper() warp {
+        cs_find!(cf_haystack, cf_target, cf_found_upper);
+    }
+
+    fn measure_find_lower() warp {
+        cs_find!(cf_haystack, "raven", cf_found_lower);
+    }
+
+    fn measure_all() warp {
+        measure_exact();
+        measure_key();
+        measure_code();
+        measure_find_upper();
+        measure_find_lower();
+        cf_shown = cf_given;
+        if operators::length(cf_given) > 24 {
+            let cf_short: str = "";
+            let cf_j: num = 1;
+            repeat_until cf_j > 24 {
+                cf_short = operators::join(cf_short, operators::letter_of(cf_j, cf_given));
+                cf_j += 1;
+            }
+            cf_shown = operators::join(cf_short, "...");
+        }
+    }
+
+    fn paint() warp {
+        pen::clear();
+        pen::set_pen_color_to_color(num(cf_ink));
+        draw_text("Case in Scratch", LEFT, 140, 28, cf_ink, 448);
+        draw_text("Scratch folds case. case::engine does not.", LEFT, 113, 15, cf_muted, 448);
+        pen::set_pen_color_to_color(num(cf_rule));
+        pen::set_pen_size_to(1);
+        stroke(LEFT, 104, 224, 104);
+        draw_text("Type a word (click / Space), or press 1 - 4:", LEFT, 86, 16, cf_ink, 448);
+
+        draw_text(operators::join("Given: \"", operators::join(cf_shown, "\"")),
+                  LEFT, 55, 24, cf_ink, 448);
+
+        let cf_scratch: str = "false";
+        if cf_given == cf_target {
+            cf_scratch = "true";
+        }
+        let cf_exact_text: str = "false";
+        if cf_exact {
+            cf_exact_text = "true";
+        }
+        draw_text(operators::join("Scratch =      : ", cf_scratch), LEFT, 26, 17, cf_ink, 448);
+        draw_text(operators::join("case::cs_eq!   : ", cf_exact_text), LEFT, 2, 17, cf_ink, 448);
+        draw_text(operators::join("case::cs_fold! : ", cf_key), LEFT, -22, 17, cf_ink, 448);
+        draw_text(operators::join("first code     : ", str(cf_code)), LEFT, -46, 17, cf_ink, 448);
+        draw_text(operators::join("cs_find! upper : ", str(cf_found_upper)), LEFT, -70, 17, cf_ink, 448);
+        draw_text(operators::join("cs_find! lower : ", str(cf_found_lower)), LEFT, -94, 17, cf_ink, 448);
+
+        let cf_verdict: str = "NOT THE WORD";
+        if cf_exact {
+            cf_verdict = "EXACT MATCH";
+        } else {
+            if cf_given == cf_target {
+                cf_verdict = "SAME WORD - WRONG CASE";
+            }
+        }
+        draw_text(cf_verdict, LEFT, -122, 19, cf_accent, 448);
+
+        draw_text("1 Raven  2 raven  3 RAVEN  4 Ravens", LEFT, -142, 14, cf_muted, 448);
+        draw_text("cs_fold key: U marks a capital, l a lowercase letter.", LEFT, -160, 13, cf_muted, 448);
+    }
+
+    fn redraw() warp {
+        events::broadcast("redraw");
+    }
+
+    fn set_given(n: num) warp {
+        cf_pick = n;
+        cf_given = cf_presets[n];
+        measure_all();
+        redraw();
+    }
+
+    fn ask_word() {
+        sensing::ask_and_wait("Type a word. The comparison target is Raven.");
+        cf_given = sensing::answer();
+        cf_pick = 0;
+        measure_all();
+        redraw();
+    }
+
+    on flag_clicked {
+        looks::hide();
+        looks::set_size_to(100);
+        cf_pick = 1;
+        cf_given = cf_presets[1];
+        measure_all();
+        paint();
+    }
+
+    on broadcast_received("redraw") {
+        paint();
+    }
+
+    on stage_clicked {
+        ask_word();
+    }
+
+    on key_pressed(Key::Space) {
+        ask_word();
+    }
+
+    on key_pressed(Key::Digit1) {
+        set_given(1);
+    }
+
+    on key_pressed(Key::Digit2) {
+        set_given(2);
+    }
+
+    on key_pressed(Key::Digit3) {
+        set_given(3);
+    }
+
+    on key_pressed(Key::Digit4) {
+        set_given(4);
+    }
+}

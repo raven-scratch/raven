@@ -38,10 +38,11 @@
 // seven-digit decimal token, `g` followed by its number: `g0000041`, `g0019968`.
 // The keys are ASCII and case-invariant, and their order is code-point order.
 //
-// Raw text is matched case-insensitively to the default code point of its case
-// group (`A` draws the default `a`, `Ω` the default `ω`). To ask for a capital
-// variant write `\cA`; to ask for one exact code point write `\u{HEX}` (the same
-// hexadecimal form as a raven string escape, but read at run time from the text):
+// Raw ASCII uppercase letters draw their capital variant through `case`; every
+// other raw character draws the default code point of its case group (`Ω` draws
+// the default `ω`). To ask for a capital variant explicitly write `\cA`; to ask
+// for one exact code point write `\u{HEX}` (the same hexadecimal form as a raven
+// string escape, but read at run time from the text):
 //
 //     \cH     the capital variant of H
 //     \u{41}  exactly U+0041, in hexadecimal, 1 to 6 digits
@@ -62,6 +63,7 @@
 // ligature is a key like any other, one that happens to be several tokens long.
 
 use penfont::font;
+use case::engine;
 
 /// The box the pen may be moved inside. A run outside it is cut, never asked
 /// for: see the note above about what Scratch does to a sprite past the edge.
@@ -306,6 +308,30 @@ pub fn find_cap(pf_char: str) -> num warp {
     return 0;
 }
 
+/// The primary row for one raw character as `draw_text` and `glyph_of` read it.
+///
+/// Scratch compares strings case-insensitively, so the font table stores one
+/// default row per case group and capital rows separately. `case` decides
+/// whether an ASCII letter is uppercase by switching to a named costume and
+/// reading `costume #`; an uppercase ASCII letter then draws the capital row,
+/// while every other raw character draws the default row. A character neither
+/// table carries returns 0 and advances half an em.
+pub fn raw_row(pf_char: str) -> num warp {
+    let pf_row: num = find_fold(pf_char);
+    if pf_row == 0 || operators::length(pf_char) != 1 {
+        return pf_row;
+    }
+    if find_cap(pf_char) == 0 {
+        return pf_row;
+    }
+    let pf_code: num = 0;
+    cs_code!(pf_char, pf_code);
+    if pf_code > 0 && pf_code <= CS_UPPER {
+        return find_cap(pf_char);
+    }
+    return pf_row;
+}
+
 /// One code point of `pf_text` starting at UTF-16 code unit `pf_i`: two code
 /// units when it is outside the basic plane, one otherwise, and the empty string
 /// past the end.
@@ -333,7 +359,8 @@ pub fn glyph_cp(pf_cp: num) -> num warp {
 }
 
 /// The glyph a piece of text starts with, read the way the renderer reads it:
-/// raw text through its case-folding default, `\cX` through the capital variant
+/// raw text through `raw_row` (ASCII uppercase through `case`, other characters
+/// through their case-folding default), `\cX` through the capital variant
 /// (falling back to the default), `\u{HEX}` through the exact code point. 0 when
 /// the text is empty, starts with a line break, or names something the font
 /// does not carry. A backslash that does not start an escape is the backslash
@@ -347,40 +374,40 @@ pub fn glyph_of(pf_text: str) -> num warp {
         return 0;
     }
     if c != "\\" {
-        return find_fold(c);
+        return raw_row(c);
     }
     let d: str = operators::letter_of(2, pf_text);
     if d == "" {
-        return find_fold("\\");
+        return raw_row("\\");
     }
     if d == "c" || d == "C" {
         let x: str = text_unit(pf_text, 3);
         if x == "" {
-            return find_fold("\\");
+            return raw_row("\\");
         }
         let g: num = find_cap(x);
         if g > 0 {
             return g;
         }
-        return find_fold(x);
+        return raw_row(x);
     }
     if d == "n" || d == "N" {
         return 0;
     }
     if d == "\\" {
-        return find_fold("\\");
+        return raw_row("\\");
     }
     if d == "u" || d == "U" {
         if operators::letter_of(3, pf_text) != "{" {
-            return find_fold("\\");
+            return raw_row("\\");
         }
         let cp: num = code_at(pf_text, 4);
         if cp >= 0 {
             return glyph_cp(cp);
         }
-        return find_fold("\\");
+        return raw_row("\\");
     }
-    return find_fold("\\");
+    return raw_row("\\");
 }
 
 /// Which sheet page a glyph is on.
@@ -485,7 +512,7 @@ pub fn draw_text(pf_content: str, pf_x: num, pf_y: num, pf_em: num, pf_colour: s
                     if x == "" {
                         show = 1;
                         no_search = 1;
-                        g = find_fold("\\");
+                        g = raw_row("\\");
                         step = 1;
                     } else {
                         g = find_cap(x);
@@ -504,7 +531,7 @@ pub fn draw_text(pf_content: str, pf_x: num, pf_y: num, pf_em: num, pf_colour: s
                         if d == "\\" {
                             show = 1;
                             no_search = 1;
-                            g = find_fold("\\");
+                            g = raw_row("\\");
                             step = 2;
                         } else {
                             if d == "u" || d == "U" {
@@ -530,13 +557,13 @@ pub fn draw_text(pf_content: str, pf_x: num, pf_y: num, pf_em: num, pf_colour: s
                                     } else {
                                         show = 1;
                                         no_search = 1;
-                                        g = find_fold("\\");
+                                        g = raw_row("\\");
                                         step = 1;
                                     }
                                 } else {
                                     show = 1;
                                     no_search = 1;
-                                    g = find_fold("\\");
+                                    g = raw_row("\\");
                                     step = 1;
                                 }
                             } else {
@@ -545,7 +572,7 @@ pub fn draw_text(pf_content: str, pf_x: num, pf_y: num, pf_em: num, pf_colour: s
                                 // ordinary text.
                                 show = 1;
                                 no_search = 1;
-                                g = find_fold("\\");
+                                g = raw_row("\\");
                                 step = 1;
                             }
                         }
@@ -553,7 +580,7 @@ pub fn draw_text(pf_content: str, pf_x: num, pf_y: num, pf_em: num, pf_colour: s
                 }
             } else {
                 show = 1;
-                g = find_fold(unit);
+                g = raw_row(unit);
             }
         }
         if newline == 1 {
@@ -581,7 +608,7 @@ pub fn draw_text(pf_content: str, pf_x: num, pf_y: num, pf_em: num, pf_colour: s
                         if u == "" || u == "\\" || u == "\n" || u == "\r" {
                             stop = 1;
                         } else {
-                            let r: num = find_fold(u);
+                            let r: num = raw_row(u);
                             if r == 0 {
                                 stop = 1;
                             } else {

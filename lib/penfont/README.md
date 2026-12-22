@@ -18,17 +18,21 @@ engine does not contain a fixed alphabet either.
 python lib/penfont/font2vm.py --project path/to/project
 ```
 
-This writes two files:
+This writes the two penfont files and installs its `case` dependency:
 
 ```
 path/to/project/src/penfont/font.rav      generated tables
 path/to/project/src/penfont/engine.rav    copy of lib/penfont/engine.rav
+path/to/project/src/case/engine.rav       copy of lib/case/engine.rav
+path/to/project/assets/cs_blank.svg       the 53 blank case costumes
 ```
 
 Re-run the same command to update the engine or regenerate the tables. The
 generator needs Python with `fontTools`; `--stats` and `--stage` also need
-Pillow. `--out DIR` writes the same two files to a module directory instead of
-`--project`.
+Pillow. `--out DIR` writes the same files to a module directory instead of
+`--project` (the case module goes beside it and the blank asset under the
+parent's `assets`). The engine imports `case::engine`; `use penfont::engine;`
+is still the only import a project's own source needs.
 
 A minimal sprite:
 
@@ -64,6 +68,7 @@ The sprite must exist and be hidden; the pen belongs to the sprite.
 | `stroke(x0, y0, x1, y1)` | one pen segment |
 | `glyph_cp(cp)` | row for one exact Unicode scalar, or `0` |
 | `glyph_of(text)` | row for the first unit of runtime text, using the text language below |
+| `raw_row(char)` | primary row for one raw character: ASCII capitals through `case`, others through the fold table |
 | `find_glyph(token)` | row for a canonical token such as `g0000041`, or `0` |
 | `find_fold(char)`, `find_cap(char)` | alias lookups used by the text walker |
 | `glyph_page(g)`, `sheet_pages()` | sheet page geometry |
@@ -80,10 +85,13 @@ The sprite must exist and be hidden; the pen belongs to the sprite.
 ## Runtime text language
 
 Scratch string comparison is case-insensitive, so the table uses canonical
-keys and the runtime text carries the case and code-point intent explicitly:
+keys. `case::engine` supplies the one fact Scratch cannot compare — whether an
+ASCII letter is a capital. The runtime text carries the remaining intent
+explicitly:
 
 ```
-raw character   default glyph of its case group (A draws the default "a")
+A–Z             capital variant, through case::cs_code! (A draws A)
+other raw char  default glyph of its Unicode lowercase group (Ω draws ω)
 \cH             capital variant of H (falls back to the default when absent)
 \u{41}          exactly U+0041; 1–6 hexadecimal digits, so \u{1F600} and BMP
                 characters outside the font's basic range are addressed directly
@@ -111,7 +119,8 @@ order `font_chars` uses.
   code point and optional ligature, with runs stored as three numbers
   `(row, first column, past-last column)`, 48 scan rows per em.
 - `font_fold_chars` / `font_fold_at`: raw character to the default row of its
-  Unicode lowercase group.
+  Unicode lowercase group; raw ASCII capitals first ask `case::cs_code!` and
+  take the capital row through this group.
 - `font_cap_chars` / `font_cap_at`: `\c` alias to the group's capital row.
 - `FONT_ROWS`, `FONT_CAP`, `FONT_LIG`.
 

@@ -55,9 +55,10 @@ its own. `engine.rav` is a module, not a target, so nothing is added to
 
 ## What you get
 
-The API is five **macros**, and a macro is inlined into the script that calls it.
-Each takes the cell to leave its answer in — a macro that *returns* a value can
-contain only one expression, and the switch is a statement:
+The API is five **macros**, called with `!`, and a macro is inlined into the
+script that calls it. Each takes the cell to leave its answer in — a macro that
+*returns* a value can contain only one expression, and the switch is a
+statement:
 
 ```rav
 use case::engine;
@@ -66,36 +67,35 @@ on flag_clicked {
     sensing::ask_and_wait("Type Raven");
     let given = sensing::answer();
     let exact = false;
-    cs_eq(given, "Raven", exact);
+    cs_eq!(given, "Raven", exact);
     if exact { looks::say("the capital is where it should be"); }
 }
 ```
 
 | | |
 | --- | --- |
-| `cs_code(char, code)` | 1…26 for `A`…`Z`, 27…52 for `a`…`z`, 0 for a character with no case |
-| `cs_same(a, b, same)` | are two *characters* the same character in the same case |
-| `cs_eq(a, b, same)` | are two *texts* the same text in the same case |
-| `cs_fold(text, key)` | the case-sensitive key of a text |
-| `cs_find(text, needle, at)` | where `needle` first appears in `text` in that case, from 1, or 0 |
+| `cs_code!(char, code)` | 1…26 for `A`…`Z`, 27…52 for `a`…`z`, 0 for a character with no case |
+| `cs_same!(a, b, same)` | are two *characters* the same character in the same case |
+| `cs_eq!(a, b, same)` | are two *texts* the same text in the same case |
+| `cs_fold!(text, key)` | the case-sensitive key of a text |
+| `cs_find!(text, needle, at)` | where `needle` first appears in `text` in that case, from 1, or 0 |
 | `CS_PREFIX`, `CS_UPPER` | what a costume name is built from, and where uppercase stops |
 
 The cell is written, not declared: `let code = 0;` above the call.
 
-`cs_fold` is the one to reach for beyond the comparisons: `cs_fold("Raven")` is
-`RUalvlelnl` — the text with each letter's case written in after it — a string
-Scratch compares case-sensitively, so a list of keys, a `match` on a key, or a `<`
-between two keys is a case-sensitive table, which is the thing Scratch does not
-have. `cs_eq` is two keys and an `=`.
+`cs_fold!` is the one to reach for beyond the comparisons:
+`cs_fold!("Raven", key)` gives `RUalvlelnl` — the text with each letter's case
+written in after it — a string Scratch compares case-sensitively, so a list of
+keys, a `match` on a key, or a `<` between two keys is a case-sensitive table,
+which is the thing Scratch does not have. `cs_eq!` is two keys and an `=`.
 
 ## What it costs
 
 Three `switch` blocks and three reads per character, inlined at the call site:
-about eight blocks a character, and a `cs_fold` of a 100-character line is about
-a thousand. That is the price of asking a question Scratch's `=` cannot answer,
-and it is cheap next to what the alternative costs — `lib/penfont` marks a
-capital in the text as `\cH` because it has no costume to spend, and a project
-that has no such marker has to write one by hand.
+about eight blocks a character, and a `cs_fold!` of a 100-character line is about
+a thousand. That is the price of asking a question Scratch's `=` cannot answer.
+`lib/penfont` uses this module for raw ASCII capitals through the same 53
+costumes, so a project that installs penfont already has `case` available.
 
 ## What it does not do
 
@@ -114,17 +114,19 @@ that has no such marker has to write one by hand.
 
 ## The demo
 
-`examples/raven/case` is the smallest project that shows it: it asks for
-`Raven`, and says which of "exact", "the right word, in the wrong case" and "not
-the word" you typed. The middle answer is the one Scratch cannot give.
+`examples/raven/case` shows it with a pen-drawn page from `lib/penfont`: it
+compares the input with `Raven`, shows Scratch's `=` next to `case::cs_eq!`, and
+says which of "exact", "the right word, in the wrong case" and "not the word"
+you typed. The middle answer is the one Scratch cannot give.
 
 ```sh
 cargo run -p raven -- check -m examples/raven/case/raven.toml
 cargo run -p raven -- build -m examples/raven/case/raven.toml --debug
-node tools/validate-sb3.js examples/raven/case/dist/case.sb3 --steps 300
+node examples/raven/case/tools/check.mjs
 ```
 
 The runtime side of the mechanism — a name matched with `===`, a miss that does
 nothing, and a costume number read back — was read from `scratch-vm`'s
-`rendered-target.js` and `scratch3_looks.js`. The last command is what checks it
-against a real VM.
+`rendered-target.js` and `scratch3_looks.js`. One more way to run it in the real
+VM without the screenshot harness is
+`node tools/validate-sb3.js examples/raven/case/dist/case.sb3 --steps 60`.

@@ -228,6 +228,15 @@ function capToken(ch) {
   return capByChar.get(ch.toLowerCase()) || foldToken(ch);
 }
 
+/** The engine's `raw_row`: ASCII uppercase through `case`, everything else folded. */
+function rawToken(ch) {
+  if (!foldByChar.has(ch.toLowerCase()) || ch.length !== 1 || !capByChar.has(ch.toLowerCase())) {
+    return foldToken(ch);
+  }
+  const code = /^[A-Z]$/.test(ch) ? ch.charCodeAt(0) - 64 : 0;
+  return code >= 1 && code <= 26 ? capToken(ch) : foldToken(ch);
+}
+
 /** One Unicode scalar, as the engine's `text_unit` reads one. */
 function textUnit(text, i) {
   if (i < 0 || i >= text.length) return "";
@@ -266,7 +275,7 @@ function glyphTokenOfText(text) {
   if (!text.length) return null;
   const c = textUnit(text, 0);
   if (c === "\n" || c === "\r") return null;
-  if (c !== "\\") return foldToken(c);
+  if (c !== "\\") return rawToken(c);
   const d = text[1] || "";
   if (d === "") return foldToken("\\");
   if (d === "c" || d === "C") {
@@ -348,7 +357,7 @@ function walk(text) {
         noSearch = true;
       }
     } else {
-      token = foldToken(c);
+      token = rawToken(c);
     }
 
     if (newline) {
@@ -366,7 +375,7 @@ function walk(text) {
           while (k < layout.ligMax && pos < n) {
             const u = textUnit(text, pos);
             if (u === "" || u === "\\" || u === "\n" || u === "\r") break;
-            const r = foldToken(u);
+            const r = rawToken(u);
             if (!r) break;
             cand += r;
             k += 1;

@@ -1,8 +1,9 @@
-// case — a case-sensitive comparison, in a language whose `=` is not.
+// case — a case-sensitive demo whose every word is drawn by penfont.
 //
-// The stage owns the paper and nothing else. The comparison itself is
-// `src/case/engine.rav`, and `src/case/sense.rav` is the 52 sprites it reads the
-// case out of — the stage never names one.
+// The stage is the paper and nothing else. `src/sprites/case.rav` draws the
+// page through `lib/penfont`, and `src/case/engine.rav` supplies the 53
+// costumes that make `cs_code`, `cs_eq`, `cs_fold`, `cs_find` and penfont's
+// raw uppercase detection work.
 
 stage {
     costume "paper" = "assets/backdrop.svg";

@@ -19,10 +19,14 @@ do not map advances half an em and draws nothing.
 ```
 src/penfont/font.rav      generated: every mapped code point, plus ligature rows
 src/penfont/engine.rav    the library, copied in — edit lib/penfont/engine.rav instead
+src/case/engine.rav       lib/case, installed by the same generator command
 src/sprites/text.rav      the demo page: layout, text language samples, keys
 src/stage.rav             the paper
 tools/check.mjs           real Scratch VM check: lines, stage image, sheet and find
 ```
+
+The engine calls `lib/case` for raw ASCII capitals, so the page's mixed-case
+Latin lines are also the integration check for that module.
 
 `icons.txt` is no longer needed and has been removed.
 
@@ -64,9 +68,11 @@ ligature rows, in table order.
 
 The runtime text uses the language documented in the library README:
 
-- a raw character draws the default glyph of its Unicode case group (`A` draws
-  `a`; raw `a` draws `a`);
-- `\cH` draws the capital variant (`\cA`, `\cB`, ...);
+- a raw ASCII capital draws its capital variant through `case::cs_code!` (`A`
+  draws `A`, `a` draws `a`);
+- any other raw character draws the default glyph of its Unicode lowercase
+  group (`Ω` draws `ω`);
+- `\cH` draws the capital variant explicitly (`\cA`, `\cB`, ...);
 - `\u{41}` draws exactly U+0041 (1–6 hex digits; `\u{1F600}` reaches astral
   code points directly);
 - `\\` is a literal backslash; `\n` or a real newline breaks the line;

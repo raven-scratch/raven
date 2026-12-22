@@ -24,13 +24,14 @@
 // value can contain only one expression, and the switch is a statement:
 //
 //     let exact = false;
-//     cs_eq(sensing::answer(), "Raven", exact);
+//     cs_eq!(sensing::answer(), "Raven", exact);
 //     if exact { … }
 //
 // A switch costs three `switch` blocks and three reads per character, which is
-// what asking a question Scratch's `=` cannot answer costs. `lib/penfont` pays a
-// different price for the same reason — it marks a capital in the text, because
-// it has no costume to spend.
+// what asking a question Scratch's `=` cannot answer costs. `lib/penfont` calls
+// this module to tell a raw ASCII uppercase letter from a lowercase one: its
+// tables are keyed by case-folded code-point tokens, so the text walker asks
+// `cs_code` for the case before choosing the capital row.
 
 /// The `cs_` costumes are named for the character they answer for, and this is
 /// what goes in front of it.

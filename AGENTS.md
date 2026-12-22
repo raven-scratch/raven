@@ -100,42 +100,23 @@ to **GitHub Actions** once, in Settings ▸ Pages.
 
 ## Examples
 
-`examples/raven` contains the maintained examples. They are not wired into CI:
+`examples/raven` contains two maintained examples. They are not wired into CI:
 build one by hand when a change touches the emitted blocks.
 
-`examples/raven/tetris` is the worked game example:
+`examples/raven/penfont` is the worked example for `lib/penfont`: complete
+`cmap` glyph tables, a runtime text walker, a glyph sheet and the real-VM check.
+`examples/raven/case` is the worked example for `lib/case`, drawn with penfont;
+penfont's engine calls `case` for raw ASCII capitals, so the two libraries are
+installed and checked together:
 
 ```sh
-cargo run -p raven -- check  -m examples/raven/tetris/raven.toml
-cargo run -p raven -- build  -m examples/raven/tetris/raven.toml --debug
-node tools/validate-sb3.js examples/raven/tetris/dist/tetris.sb3 --steps 1500
-```
-
-`examples/raven/sudoku` is the generator example. Its costumes and sounds are
-generated; its own check solves the puzzles outside Scratch:
-
-```sh
-cargo run -p raven -- check -m examples/raven/sudoku/raven.toml
-cargo run -p raven -- build -m examples/raven/sudoku/raven.toml --debug
-node examples/raven/sudoku/tools/check.mjs
-```
-
-`examples/raven/chess` is the external-agreement example: the Python `maia`
-engine and its raven port are compared through the built project in a real
-Scratch VM:
-
-```sh
-cargo run -p raven -- check -m examples/raven/chess/raven.toml
-cargo run -p raven -- build -m examples/raven/chess/raven.toml --debug
-node examples/raven/chess/tools/check.mjs
-```
-
-`examples/raven/penfont` demonstrates `lib/penfont`; `examples/raven/case`
-demonstrates `lib/case`. Both libraries are reusable modules under `lib/`:
-
-```sh
+python lib/penfont/font2vm.py --project examples/raven/penfont --ligatures
 cargo run -p raven -- check -m examples/raven/penfont/raven.toml
+cargo run -p raven -- build -m examples/raven/penfont/raven.toml --debug
+node examples/raven/penfont/tools/check.mjs
 cargo run -p raven -- check -m examples/raven/case/raven.toml
+cargo run -p raven -- build -m examples/raven/case/raven.toml --debug
+node examples/raven/case/tools/check.mjs
 ```
 
 The README of each example is the place to read what it is for. `check` passing

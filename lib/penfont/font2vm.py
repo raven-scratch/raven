@@ -12,9 +12,13 @@ the raven module that reads the tables this writes.
     python lib/penfont/font2vm.py --project myproject --stats
     python lib/penfont/font2vm.py --out some/module
 
-`--project` installs into `<project>/src/penfont`: one `font.rav` and a copy of
-`engine.rav` beside it. `--out` writes the same two files to an explicit module
-directory instead; `--lay` and `--engine` point `--stats`, `--stage` and
+`--project` installs into `<project>/src/penfont`: `font.rav` and a copy of
+`engine.rav` beside it, plus the `case` module in `<project>/src/case` and its
+53 blank costumes in `<project>/assets/cs_blank.svg`. The engine calls `case`
+to tell an ASCII uppercase letter from its lowercase, since Scratch's own string
+comparison folds case. `--out` writes the two penfont files to an explicit
+module directory, the case module beside it, and the blank asset under the
+parent's `assets`; `--lay` and `--engine` point `--stats`, `--stage` and
 `--preview` at another project's layout or another copy of the engine.
 
 Which characters, and from which font: every code point the chosen fonts map
@@ -31,9 +35,11 @@ ligature rows; `font_at`/`font_runs`/`font_adv` and `font_run` hold its spans.
 Case aliases are separate sorted tables: `font_fold_chars`/`font_fold_at` map
 a raw character (by Unicode lowercase folding) to the default row of its case
 group, and `font_cap_chars`/`font_cap_at` map `\cX` to the group's capital
-variant. The text language is run-time text, not raven syntax: raw `A` draws the
-default (`a`), `\cA` the capital, `\u{41}` exactly U+0041 in hexadecimal (one to
-six digits), `\\` a backslash, `\n` or a real newline a break.
+variant. The text language is run-time text, not raven syntax: raw ASCII `A`
+draws its capital through `case`, other raw characters draw their group's
+default (`Ω` draws `ω`), `\cA` the capital, `\u{41}` exactly U+0041 in
+hexadecimal (one to six digits), `\\` a backslash, `\n` or a real newline a
+break.
 
 Why spans and not outlines: Scratch's pen draws a line and has no fill block, so
 a glyph is a horizontal span per scan row. The reference raster is `REF_ROWS`
@@ -78,6 +84,7 @@ from fontTools.ttLib import TTCollection
 
 HERE = Path(__file__).resolve().parent
 ENGINE = HERE / "engine.rav"
+CASE = HERE.parent / "case"
 
 # Where a project put the two files, by default: `src/penfont`, beside whatever
 # else its raven sources are.
@@ -1017,6 +1024,13 @@ def layout_page(glyphs, text: str, lay: dict):
         g = cap_map.get(ch.lower())
         return g if g is not None else fold_glyph(ch)
 
+    def raw_glyph(ch: str):
+        if len(ch) == 1 and "A" <= ch <= "Z":
+            g = cap_map.get(ch.lower())
+            if g is not None:
+                return g
+        return fold_glyph(ch)
+
     def hex_cp(digits: str) -> int:
         if not 1 <= len(digits) <= 6 or any(c not in "0123456789abcdefABCDEF" for c in digits):
             return -1
@@ -1068,7 +1082,7 @@ def layout_page(glyphs, text: str, lay: dict):
             else:
                 g, step, no_search = fold_glyph("\\"), 1, True
         else:
-            g = fold_glyph(c)
+            g = raw_glyph(c)
         if newline:
             px, py = left, py - lead
         elif show:
@@ -1080,7 +1094,7 @@ def layout_page(glyphs, text: str, lay: dict):
                     d = text[pos]
                     if d in "\\\n\r":
                         break
-                    fg = fold_glyph(d)
+                    fg = raw_glyph(d)
                     if fg is None:
                         break
                     cand += fg.key
@@ -1398,6 +1412,15 @@ def main() -> int:
     (out / "engine.rav").write_text(engine_path.read_text(encoding="utf-8"),
                                     encoding="utf-8", newline="\n")
     print(f"wrote {out / 'engine.rav'}")
+    case_out = out.parent / "case"
+    case_out.mkdir(parents=True, exist_ok=True)
+    (case_out / "engine.rav").write_text((CASE / "engine.rav").read_text(encoding="utf-8"),
+                                         encoding="utf-8", newline="\n")
+    print(f"wrote {case_out / 'engine.rav'}")
+    assets = project if project is not None else (out.parent.parent if out.parent.name == "src" else out.parent)
+    (assets / "assets").mkdir(parents=True, exist_ok=True)
+    (assets / "assets" / "cs_blank.svg").write_bytes((CASE / "blank.svg").read_bytes())
+    print(f"wrote {assets / 'assets' / 'cs_blank.svg'}")
     return 0
 
 
