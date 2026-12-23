@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>2048 backdrop, exact original layout at 480x360</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #faf8ef; width: 480px; height: 360px; overflow: hidden; }
+  #page {
+    position: absolute;
+    left: 162.0983606557377px;
+    top: 0;
+    width: 528px;
+    height: 1220px;
+    border: 0;
+    transform: scale(0.29508196721311475);
+    transform-origin: 0 0;
+  }
+</style>
+</head>
+<body>
+<iframe id="page" src="page.html"></iframe>
+<script>
+  // Keep the original page itself as the backdrop but remove the parts the
+  // Scratch project draws at run time: score panels, tiles, and the overlay.
+  document.getElementById('page').addEventListener('load', () => {
+    const frame = document.getElementById('page');
+    const doc = frame.contentDocument;
+    const style = doc.createElement('style');
+    style.textContent = `
+      .scores-container, .tile-container, .game-message { visibility: hidden !important; }
+      * { animation: none !important; transition: none !important; }
+    `;
+    doc.head.appendChild(style);
+    document.title = 'backdrop-ready';
+  });
+</script>
+</body>
+</html>

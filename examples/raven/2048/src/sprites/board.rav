@@ -1,0 +1,633 @@
+// 2048 — a port of Gabriele Cirulli's original game (MIT).
+//
+// The page is painted from the original CSS boxes: assets are screenshots of
+// the real DOM at four pixels per stage unit, and every position, colour,
+// animation and digit advance below comes from that same page. This sprite is
+// hidden; the stage backdrop is the paper and the pen holds the live game.
+use art;
+use layout;
+
+sprite "Board" {
+    const N: num = 4;
+    const PANEL_TOP: num = 88;        // PANEL_Y - 55 / 2
+    const PANEL_HALF_W: num = 250;    // game box is 500 x 500 around its centre
+    const ADD_HALF_H: num = 12.5;     // score-addition line-height is 25px
+
+    // ---- game state -------------------------------------------------------
+    let cells: list<num> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let from_x: list<num> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let from_y: list<num> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let new_flag: list<num> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let merge_flag: list<num> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let s1_x: list<num> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let s1_y: list<num> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let s2_x: list<num> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let s2_y: list<num> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let b_from_x: list<num> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let b_from_y: list<num> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let b_new_flag: list<num> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let b_merge_flag: list<num> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let b_s1_x: list<num> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let b_s1_y: list<num> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let b_s2_x: list<num> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let b_s2_y: list<num> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    let score: num = 0;
+    let best: num = 0;
+    let last_score: num = 0;
+    let over: bool = false;
+    let won: bool = false;
+    let keep_playing: bool = false;
+    let msg: num = 0;                 // 0 none, 1 won, 2 over
+    let anim_start: num = 0;
+    let msg_start: num = 0;
+    let add_active: bool = false;
+    let add_diff: num = 0;
+    let last_add: num = 0;
+    let dirty: bool = true;
+    let ptr_down: bool = false;
+    let ptr_x0: num = 0;
+    let ptr_y0: num = 0;
+
+    // ---- coordinates and easing ------------------------------------------
+    fn px(p_page_x: num) -> num warp {
+        return (p_page_x - PAGE_CENTER_X) * S;
+    }
+
+    fn py(p_page_y: num) -> num warp {
+        return (PAGE_CENTER_Y - p_page_y) * S;
+    }
+
+    fn timer_ms() -> num warp {
+        return sensing::timer() * 1000;
+    }
+
+    fn clamp01(p_t: num) -> num warp {
+        if p_t < 0 { return 0; }
+        if p_t > 1 { return 1; }
+        return p_t;
+    }
+
+    fn bezier_x(p_x1: num, p_x2: num, p_u: num) -> num warp {
+        let p_m: num = 1 - p_u;
+        return 3 * p_m * p_m * p_u * p_x1 + 3 * p_m * p_u * p_u * p_x2 + p_u * p_u * p_u;
+    }
+
+    fn bezier_y(p_y1: num, p_y2: num, p_u: num) -> num warp {
+        let p_m: num = 1 - p_u;
+        return 3 * p_m * p_m * p_u * p_y1 + 3 * p_m * p_u * p_u * p_y2 + p_u * p_u * p_u;
+    }
+
+    fn cubic(p_x1: num, p_y1: num, p_x2: num, p_y2: num, p_t: num) -> num warp {
+        let p_tc: num = clamp01(p_t);
+        if p_tc <= 0 { return 0; }
+        if p_tc >= 1 { return 1; }
+        let p_lo: num = 0;
+        let p_hi: num = 1;
+        repeat 30 {
+            let p_mid: num = (p_lo + p_hi) / 2;
+            if bezier_x(p_x1, p_x2, p_mid) < p_tc {
+                p_lo = p_mid;
+            } else {
+                p_hi = p_mid;
+            }
+        }
+        return bezier_y(p_y1, p_y2, (p_lo + p_hi) / 2);
+    }
+
+    fn ease_in_out(p_t: num) -> num warp {
+        return cubic(0.42, 0, 0.58, 1, p_t);
+    }
+
+    fn ease(p_t: num) -> num warp {
+        return cubic(0.25, 0.1, 0.25, 1, p_t);
+    }
+
+    fn ease_in(p_t: num) -> num warp {
+        return cubic(0.42, 0, 1, 1, p_t);
+    }
+
+    // ---- cells and digits ------------------------------------------------
+    fn cell_index(p_x: num, p_y: num) -> num warp {
+        return p_y * N + p_x;
+    }
+
+    fn cell_page_x(p_x: num) -> num warp {
+        return CELL_X0 + p_x * CELL_STEP;
+    }
+
+    fn cell_page_y(p_y: num) -> num warp {
+        return CELL_Y0 + p_y * CELL_STEP;
+    }
+
+    fn char_digit(p_c: str) -> num warp {
+        if p_c == "0" { return 0; }
+        if p_c == "1" { return 1; }
+        if p_c == "2" { return 2; }
+        if p_c == "3" { return 3; }
+        if p_c == "4" { return 4; }
+        if p_c == "5" { return 5; }
+        if p_c == "6" { return 6; }
+        if p_c == "7" { return 7; }
+        if p_c == "8" { return 8; }
+        return 9;
+    }
+
+    fn digit_wide(p_d: num) -> num warp {
+        if p_d == 0 || p_d == 1 || p_d == 4 || p_d == 7 { return 1; }
+        return 0;
+    }
+
+    fn digit_advance(p_d: num) -> num warp {
+        if digit_wide(p_d) == 1 { return WIDE_ADV; }
+        return NARROW_ADV;
+    }
+
+    fn wide_count(p_n: num) -> num warp {
+        let p_text: str = operators::join(p_n, "");
+        let p_n_wide: num = 0;
+        for p_i in 1..operators::length(p_text) + 1 {
+            let p_d: num = char_digit(operators::letter_of(p_i, p_text));
+            p_n_wide += digit_wide(p_d);
+        }
+        return p_n_wide;
+    }
+
+    // ---- the pen ---------------------------------------------------------
+    fn stamp_piece(p_name: str, p_x: num, p_y: num, p_size: num, p_ghost: num) warp {
+        if p_size <= 0 { return; }
+        if p_ghost >= 100 { return; }
+        motion::go_to_xy(p_x, p_y);
+        looks::switch_costume_to(Costume::from(p_name));
+        looks::set_size_to(p_size);
+        looks::set_effect_to(Effect::Ghost, p_ghost);
+        pen::stamp();
+    }
+
+    fn draw_tile(p_value: num, p_page_x: num, p_page_y: num, p_scale: num, p_ghost: num) warp {
+        if p_scale <= 0 { return; }
+        let p_name: str = operators::join("tile_", p_value);
+        stamp_piece(p_name, px(p_page_x), py(p_page_y), TILE_SIZE * p_scale, p_ghost);
+    }
+
+    fn draw_panel(p_kind: num, p_value: num, p_right: num) warp {
+        let p_text: str = operators::join(p_value, "");
+        let p_len: num = operators::length(p_text);
+        let p_wide: num = 0;
+        for p_i in 1..p_len + 1 {
+            let p_d0: num = char_digit(operators::letter_of(p_i, p_text));
+            p_wide += digit_wide(p_d0);
+        }
+        let p_narrow: num = p_len - p_wide;
+        let p_width: num = p_wide * WIDE_ADV + p_narrow * NARROW_ADV + PANEL_PAD * 2;
+        let p_center: num = p_right - p_width / 2;
+        let p_name: str = operators::join("score_panel_", p_wide);
+        p_name = operators::join(p_name, "_");
+        p_name = operators::join(p_name, p_narrow);
+        let p_size: num = score_panel_size(p_wide, p_narrow);
+        if p_kind == 1 {
+            p_name = operators::join("best_panel_", p_wide);
+            p_name = operators::join(p_name, "_");
+            p_name = operators::join(p_name, p_narrow);
+            p_size = best_panel_size(p_wide, p_narrow);
+        }
+        stamp_piece(p_name, px(p_center), py(PANEL_Y), p_size, 0);
+        let p_left: num = p_right - p_width + PANEL_PAD;
+        for p_i in 1..p_len + 1 {
+            let p_d: num = char_digit(operators::letter_of(p_i, p_text));
+            let p_adv: num = digit_advance(p_d);
+            let p_dname: str = operators::join("digit_", p_d);
+            stamp_piece(p_dname, px(p_left + p_adv / 2), py(PANEL_Y), digit_size(p_d), 0);
+            p_left += p_adv;
+        }
+    }
+
+    fn draw_addition(p_now: num, p_score_right: num) warp {
+        if !add_active { return; }
+        if add_diff <= 0 { return; }
+        let p_elapsed: num = p_now - anim_start;
+        if p_elapsed >= 600 { return; }
+        let p_u: num = ease_in(clamp01(p_elapsed / 600));
+        let p_top: num = ADD_TOP + (-50 - ADD_TOP) * p_u;
+        let p_ghost: num = 100 * p_u;
+        if p_ghost >= 100 { return; }
+        let p_text: str = operators::join(add_diff, "");
+        let p_len: num = operators::length(p_text);
+        let p_w: num = PLUS_ADV;
+        for p_i in 1..p_len + 1 {
+            let p_d0: num = char_digit(operators::letter_of(p_i, p_text));
+            p_w += digit_advance(p_d0);
+        }
+        let p_left: num = p_score_right - 30 - p_w;
+        let p_mid_y: num = PANEL_TOP + p_top + ADD_HALF_H;
+        stamp_piece("add_plus", px(p_left + PLUS_ADV / 2), py(p_mid_y), ADD_PLUS_SIZE, p_ghost);
+        let p_x: num = p_left + PLUS_ADV;
+        for p_i in 1..p_len + 1 {
+            let p_d: num = char_digit(operators::letter_of(p_i, p_text));
+            let p_adv: num = digit_advance(p_d);
+            let p_name: str = operators::join("add_", p_d);
+            stamp_piece(p_name, px(p_x + p_adv / 2), py(p_mid_y), add_digit_size(p_d), p_ghost);
+            p_x += p_adv;
+        }
+    }
+
+    fn draw_cell(p_i: num, p_elapsed: num) warp {
+        let p_value: num = cells[p_i];
+        if p_value == 0 { return; }
+        let p_x: num = p_i % N;
+        let p_y: num = floor!(p_i / N);
+        let p_tx: num = cell_page_x(p_x);
+        let p_ty: num = cell_page_y(p_y);
+        if merge_flag[p_i] == 1 {
+            if p_elapsed < 100 {
+                let p_u: num = ease_in_out(p_elapsed / 100);
+                let p_ax: num = cell_page_x(s1_x[p_i]);
+                let p_ay: num = cell_page_y(s1_y[p_i]);
+                let p_bx: num = cell_page_x(s2_x[p_i]);
+                let p_by: num = cell_page_y(s2_y[p_i]);
+                let p_half: num = p_value / 2;
+                draw_tile(p_half, p_ax + (p_tx - p_ax) * p_u, p_ay + (p_ty - p_ay) * p_u, 1, 0);
+                draw_tile(p_half, p_bx + (p_tx - p_bx) * p_u, p_by + (p_ty - p_by) * p_u, 1, 0);
+                return;
+            }
+            let p_t: num = clamp01((p_elapsed - 100) / 200);
+            let p_scale: num = 1;
+            if p_t < 0.5 {
+                p_scale = 1.2 * ease(p_t / 0.5);
+            } else if p_t < 1 {
+                p_scale = 1.2 - 0.2 * ease((p_t - 0.5) / 0.5);
+            }
+            draw_tile(p_value, p_tx, p_ty, p_scale, 0);
+            return;
+        }
+        if new_flag[p_i] == 1 {
+            if p_elapsed < 100 { return; }
+            let p_t: num = clamp01((p_elapsed - 100) / 200);
+            let p_u: num = ease(p_t);
+            if p_t >= 1 {
+                draw_tile(p_value, p_tx, p_ty, 1, 0);
+            } else {
+                draw_tile(p_value, p_tx, p_ty, p_u, 100 * (1 - p_u));
+            }
+            return;
+        }
+        if p_elapsed < 100 {
+            let p_u: num = ease_in_out(p_elapsed / 100);
+            let p_fx: num = cell_page_x(from_x[p_i]);
+            let p_fy: num = cell_page_y(from_y[p_i]);
+            draw_tile(p_value, p_fx + (p_tx - p_fx) * p_u, p_fy + (p_ty - p_fy) * p_u, 1, 0);
+            return;
+        }
+        draw_tile(p_value, p_tx, p_ty, 1, 0);
+    }
+
+    fn draw_all(p_now: num) warp {
+        let p_elapsed: num = p_now - anim_start;
+        let p_best_text: str = operators::join(best, "");
+        let p_best_len: num = operators::length(p_best_text);
+        let p_best_wide: num = 0;
+        for p_i in 1..p_best_len + 1 {
+            let p_bd: num = char_digit(operators::letter_of(p_i, p_best_text));
+            p_best_wide += digit_wide(p_bd);
+        }
+        let p_best_narrow: num = p_best_len - p_best_wide;
+        let p_best_w: num = p_best_wide * WIDE_ADV + p_best_narrow * NARROW_ADV + PANEL_PAD * 2;
+        let p_score_right: num = SCORE_RIGHT - p_best_w - PANEL_GAP;
+        draw_panel(1, best, SCORE_RIGHT);
+        draw_panel(0, score, p_score_right);
+        draw_addition(p_now, p_score_right);
+        for p_y in 0..N {
+            for p_x in 0..N {
+                draw_cell(cell_index(p_x, p_y), p_elapsed);
+            }
+        }
+        if msg != 0 {
+            let p_msg_elapsed: num = p_now - msg_start;
+            if p_msg_elapsed > 1200 {
+                let p_op: num = ease(clamp01((p_msg_elapsed - 1200) / 800));
+                if p_op > 0 {
+                    let p_ghost: num = 100 * (1 - p_op);
+                    if msg == 1 {
+                        stamp_piece("overlay_won", px(OVERLAY_CENTER_X), py(OVERLAY_CENTER_Y), OVERLAY_WON_SIZE, p_ghost);
+                    } else {
+                        stamp_piece("overlay_over", px(OVERLAY_CENTER_X), py(OVERLAY_CENTER_Y), OVERLAY_OVER_SIZE, p_ghost);
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- game rules, in the original order --------------------------------
+    fn add_tile(p_value: num, p_x: num, p_y: num) warp {
+        let p_i: num = cell_index(p_x, p_y);
+        cells[p_i] = p_value;
+        from_x[p_i] = p_x;
+        from_y[p_i] = p_y;
+        new_flag[p_i] = 1;
+        merge_flag[p_i] = 0;
+        s1_x[p_i] = -1;
+        s1_y[p_i] = -1;
+        s2_x[p_i] = -1;
+        s2_y[p_i] = -1;
+    }
+
+    fn add_random_tile() warp {
+        let p_empty: num = 0;
+        for p_i in 0..16 {
+            if cells[p_i] == 0 { p_empty += 1; }
+        }
+        if p_empty <= 0 { return; }
+        let p_value: num = 2;
+        if operators::random(0.5, 1.5) - 0.5 >= 0.9 { p_value = 4; }
+        let p_want: num = floor!((operators::random(0.5, 1.5) - 0.5) * p_empty) + 1;
+        let p_seen: num = 0;
+        let p_place: num = -1;
+        // The original chooses a cell by walking columns first; keep that
+        // order so a deterministic random sequence places the same tiles.
+        for p_x in 0..N {
+            for p_y in 0..N {
+                let p_i: num = cell_index(p_x, p_y);
+                if cells[p_i] == 0 {
+                    p_seen += 1;
+                    if p_seen == p_want { p_place = p_i; }
+                }
+            }
+        }
+        if p_place < 0 { return; }
+        add_tile(p_value, p_place % N, floor!(p_place / N));
+    }
+
+    fn moves_available() -> bool warp {
+        for p_y in 0..N {
+            for p_x in 0..N {
+                let p_i: num = cell_index(p_x, p_y);
+                if cells[p_i] == 0 { return true; }
+                if p_x < N - 1 && cells[p_i] == cells[p_i + 1] { return true; }
+                if p_y < N - 1 && cells[p_i] == cells[p_i + N] { return true; }
+            }
+        }
+        return false;
+    }
+
+    fn actuate() warp {
+        let p_now: num = timer_ms();
+        anim_start = p_now;
+        if score > best { best = score; }
+        let p_diff: num = score - last_score;
+        last_score = score;
+        if p_diff > 0 {
+            add_active = true;
+            add_diff = p_diff;
+            last_add = p_diff;
+        } else {
+            add_active = false;
+            add_diff = 0;
+        }
+        if over {
+            msg = 2;
+            msg_start = p_now;
+        } else if won && !keep_playing {
+            msg = 1;
+            msg_start = p_now;
+        } else {
+            msg = 0;
+        }
+        dirty = true;
+    }
+
+    fn new_game() warp {
+        for p_i in 0..16 {
+            cells[p_i] = 0;
+            from_x[p_i] = 0;
+            from_y[p_i] = 0;
+            new_flag[p_i] = 0;
+            merge_flag[p_i] = 0;
+            s1_x[p_i] = -1;
+            s1_y[p_i] = -1;
+            s2_x[p_i] = -1;
+            s2_y[p_i] = -1;
+        }
+        score = 0;
+        last_score = 0;
+        over = false;
+        won = false;
+        keep_playing = false;
+        msg = 0;
+        add_active = false;
+        add_diff = 0;
+        last_add = 0;
+        add_random_tile();
+        add_random_tile();
+        actuate();
+    }
+
+    fn try_move(p_dir: num) warp {
+        if over { return; }
+        if won && !keep_playing { return; }
+        let p_dx: num = 0;
+        let p_dy: num = 0;
+        if p_dir == 0 { p_dy = -1; }
+        if p_dir == 1 { p_dx = 1; }
+        if p_dir == 2 { p_dy = 1; }
+        if p_dir == 3 { p_dx = -1; }
+        for p_y in 0..N {
+            for p_x in 0..N {
+                let p_i: num = cell_index(p_x, p_y);
+                b_from_x[p_i] = from_x[p_i];
+                b_from_y[p_i] = from_y[p_i];
+                b_new_flag[p_i] = new_flag[p_i];
+                b_merge_flag[p_i] = merge_flag[p_i];
+                b_s1_x[p_i] = s1_x[p_i];
+                b_s1_y[p_i] = s1_y[p_i];
+                b_s2_x[p_i] = s2_x[p_i];
+                b_s2_y[p_i] = s2_y[p_i];
+                if cells[p_i] > 0 {
+                    from_x[p_i] = p_x;
+                    from_y[p_i] = p_y;
+                    new_flag[p_i] = 0;
+                    merge_flag[p_i] = 0;
+                    s1_x[p_i] = -1;
+                    s1_y[p_i] = -1;
+                    s2_x[p_i] = -1;
+                    s2_y[p_i] = -1;
+                }
+            }
+        }
+        let p_moved: bool = false;
+        for p_xi in 0..N {
+            let p_x: num = p_xi;
+            if p_dx == 1 { p_x = N - 1 - p_xi; }
+            for p_yi in 0..N {
+                let p_y: num = p_yi;
+                if p_dy == 1 { p_y = N - 1 - p_yi; }
+                let p_i: num = cell_index(p_x, p_y);
+                let p_v: num = cells[p_i];
+                if p_v > 0 {
+                    let p_fx: num = p_x;
+                    let p_fy: num = p_y;
+                    let p_nx: num = p_fx + p_dx;
+                    let p_ny: num = p_fy + p_dy;
+                    while p_nx >= 0 && p_nx < N && p_ny >= 0 && p_ny < N && cells[cell_index(p_nx, p_ny)] == 0 {
+                        p_fx = p_nx;
+                        p_fy = p_ny;
+                        p_nx = p_fx + p_dx;
+                        p_ny = p_fy + p_dy;
+                    }
+                    let p_has_next: bool = false;
+                    if p_nx >= 0 && p_nx < N && p_ny >= 0 && p_ny < N { p_has_next = true; }
+                    let p_merged: bool = false;
+                    if p_has_next {
+                        let p_j: num = cell_index(p_nx, p_ny);
+                        if cells[p_j] == p_v && merge_flag[p_j] == 0 {
+                            let p_nv: num = p_v * 2;
+                            cells[p_j] = p_nv;
+                            merge_flag[p_j] = 1;
+                            new_flag[p_j] = 0;
+                            from_x[p_j] = p_nx;
+                            from_y[p_j] = p_ny;
+                            s1_x[p_j] = p_x;
+                            s1_y[p_j] = p_y;
+                            s2_x[p_j] = p_nx;
+                            s2_y[p_j] = p_ny;
+                            cells[p_i] = 0;
+                            score += p_nv;
+                            if p_nv == 2048 { won = true; }
+                            p_moved = true;
+                            p_merged = true;
+                        }
+                    }
+                    if !p_merged {
+                        if p_fx != p_x || p_fy != p_y {
+                            let p_f: num = cell_index(p_fx, p_fy);
+                            cells[p_f] = p_v;
+                            cells[p_i] = 0;
+                            from_x[p_f] = p_x;
+                            from_y[p_f] = p_y;
+                            new_flag[p_f] = 0;
+                            merge_flag[p_f] = 0;
+                            s1_x[p_f] = -1;
+                            s1_y[p_f] = -1;
+                            s2_x[p_f] = -1;
+                            s2_y[p_f] = -1;
+                            p_moved = true;
+                        }
+                    }
+                }
+            }
+        }
+        if p_moved {
+            add_random_tile();
+            if !moves_available() { over = true; }
+            actuate();
+        } else {
+            for p_i in 0..16 {
+                from_x[p_i] = b_from_x[p_i];
+                from_y[p_i] = b_from_y[p_i];
+                new_flag[p_i] = b_new_flag[p_i];
+                merge_flag[p_i] = b_merge_flag[p_i];
+                s1_x[p_i] = b_s1_x[p_i];
+                s1_y[p_i] = b_s1_y[p_i];
+                s2_x[p_i] = b_s2_x[p_i];
+                s2_y[p_i] = b_s2_y[p_i];
+            }
+        }
+    }
+
+    fn is_animating(p_now: num) -> bool warp {
+        if p_now - anim_start < 300 { return true; }
+        if add_active && p_now - anim_start < 600 { return true; }
+        if msg != 0 && p_now - msg_start < 2000 { return true; }
+        return false;
+    }
+
+    // ---- pointer hit boxes, in stage units --------------------------------
+    fn in_page_rect(p_x: num, p_y: num, p_left: num, p_top: num, p_w: num, p_h: num) -> bool warp {
+        if p_x < px(p_left) { return false; }
+        if p_x > px(p_left + p_w) { return false; }
+        if p_y > py(p_top) { return false; }
+        if p_y < py(p_top + p_h) { return false; }
+        return true;
+    }
+
+    fn on_board(p_x: num, p_y: num) -> bool warp {
+        return in_page_rect(p_x, p_y, GAME_CENTER_X - PANEL_HALF_W, GAME_CENTER_Y - PANEL_HALF_W, PANEL_HALF_W * 2, PANEL_HALF_W * 2);
+    }
+
+    fn poll_pointer() warp {
+        let p_down: bool = sensing::mouse_down();
+        let p_mx: num = sensing::mouse_x();
+        let p_my: num = sensing::mouse_y();
+        let p_threshold: num = SWIPE_THRESHOLD;
+        if p_down && !ptr_down {
+            ptr_down = true;
+            ptr_x0 = p_mx;
+            ptr_y0 = p_my;
+        } else if !p_down && ptr_down {
+            ptr_down = false;
+            let p_dx: num = p_mx - ptr_x0;
+            let p_dy: num = ptr_y0 - p_my;
+            let p_ax: num = p_dx;
+            if p_ax < 0 { p_ax = -p_ax; }
+            let p_ay: num = p_dy;
+            if p_ay < 0 { p_ay = -p_ay; }
+            if (p_ax > p_threshold || p_ay > p_threshold) {
+                if on_board(ptr_x0, ptr_y0) {
+                    if p_ax > p_ay {
+                        if p_dx > 0 { try_move(1); } else { try_move(3); }
+                    } else {
+                        if p_dy > 0 { try_move(2); } else { try_move(0); }
+                    }
+                }
+            } else {
+                if in_page_rect(ptr_x0, ptr_y0, NEW_GAME_X, NEW_GAME_Y, NEW_GAME_W, NEW_GAME_H) {
+                    new_game();
+                } else if msg == 1 {
+                    if in_page_rect(ptr_x0, ptr_y0, KEEP_X, KEEP_Y, KEEP_W, KEEP_H) {
+                        keep_playing = true;
+                        msg = 0;
+                        dirty = true;
+                    } else if in_page_rect(ptr_x0, ptr_y0, RETRY_WON_X, RETRY_Y, RETRY_W, RETRY_H) {
+                        new_game();
+                    }
+                } else if msg == 2 {
+                    if in_page_rect(ptr_x0, ptr_y0, RETRY_OVER_X, RETRY_Y, RETRY_W, RETRY_H) {
+                        new_game();
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- keyboard and lifecycle -------------------------------------------
+    on key_pressed(Key::UpArrow) { try_move(0); }
+    on key_pressed(Key::W) { try_move(0); }
+    on key_pressed(Key::K) { try_move(0); }
+    on key_pressed(Key::RightArrow) { try_move(1); }
+    on key_pressed(Key::D) { try_move(1); }
+    on key_pressed(Key::L) { try_move(1); }
+    on key_pressed(Key::DownArrow) { try_move(2); }
+    on key_pressed(Key::S) { try_move(2); }
+    on key_pressed(Key::J) { try_move(2); }
+    on key_pressed(Key::LeftArrow) { try_move(3); }
+    on key_pressed(Key::A) { try_move(3); }
+    on key_pressed(Key::H) { try_move(3); }
+    on key_pressed(Key::R) { new_game(); }
+
+    on flag_clicked {
+        looks::hide();
+        pen::clear();
+        sensing::reset_timer();
+        ptr_down = false;
+        dirty = true;
+        new_game();
+        forever {
+            poll_pointer();
+            let p_now: num = timer_ms();
+            if dirty || is_animating(p_now) {
+                pen::clear();
+                draw_all(p_now);
+                dirty = false;
+            }
+        }
+    }
+}

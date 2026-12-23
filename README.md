@@ -291,7 +291,7 @@ raven check       # parse, resolve, type check, expand
 raven build       # dist/hello.sb3
 ```
 
-`examples/raven` has two maintained examples. [`examples/raven/penfont`](examples/raven/penfont)
+`examples/raven` has three maintained examples. [`examples/raven/penfont`](examples/raven/penfont)
 is the worked example for [`lib/penfont`](lib/penfont): Scratch's pen draws a line
 and has no fill block, and a costume cannot carry `<text>`, so this draws
 characters as ink — Chinese, Japanese, Korean, Latin, symbols and icons, filled
@@ -313,7 +313,14 @@ exactly, compares `Raven` with `raven` and `RAVEN`, and prints the case-sensitiv
 key, first code, and two case-specific searches on the Stage. Its README covers
 the controls and the real-VM check.
 
-Both examples build and check the same way:
+[`examples/raven/2048`](examples/raven/2048) is the game example: a faithful
+port of Gabriele Cirulli's 2048, using the original page's CSS, Clear Sans
+type, colours and layout, arrow keys plus WASD/Vim keys and swipe controls,
+the original spawn/merge/win/game-over rules, and a real-VM check that compares
+every tile and score against a JavaScript port of the original game manager
+and records screenshots.
+
+All three examples build and check the same way:
 
 ```sh
 cargo run -p raven -- check -m examples/raven/penfont/raven.toml

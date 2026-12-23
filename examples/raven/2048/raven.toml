@@ -1,0 +1,11 @@
+[project]
+name = "2048"
+output = "dist"
+extensions = []
+index_base = 0
+
+[targets]
+stage = "src/stage.rav"
+sprites = [
+    "src/sprites/board.rav",
+]

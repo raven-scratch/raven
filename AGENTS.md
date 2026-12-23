@@ -100,7 +100,7 @@ to **GitHub Actions** once, in Settings ▸ Pages.
 
 ## Examples
 
-`examples/raven` contains two maintained examples. They are not wired into CI:
+`examples/raven` contains three maintained examples. They are not wired into CI:
 build one by hand when a change touches the emitted blocks.
 
 `examples/raven/penfont` is the worked example for `lib/penfont`: complete
@@ -117,6 +117,20 @@ node examples/raven/penfont/tools/check.mjs
 cargo run -p raven -- check -m examples/raven/case/raven.toml
 cargo run -p raven -- build -m examples/raven/case/raven.toml --debug
 node examples/raven/case/tools/check.mjs
+```
+
+`examples/raven/2048` is the worked game example: a faithful raven port of
+Gabriele Cirulli's 2048 (original CSS and JS under `tools/original/`, generated
+tile/digit/panel/overlay assets and layout). `tools/check.mjs` compares every
+tile and both scores in a real TurboWarp VM against a JavaScript port of the
+original game manager, across keys, swipes, buttons, game over and a win:
+
+```sh
+node examples/raven/2048/tools/assets.mjs
+node examples/raven/2048/tools/codegen.mjs
+cargo run -p raven -- check -m examples/raven/2048/raven.toml
+cargo run -p raven -- build -m examples/raven/2048/raven.toml --debug
+node examples/raven/2048/tools/check.mjs
 ```
 
 The README of each example is the place to read what it is for. `check` passing

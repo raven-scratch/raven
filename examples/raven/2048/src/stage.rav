@@ -1,0 +1,5 @@
+// The page itself, drawn at 4 pixels per stage unit from the original CSS.
+stage {
+#[bitmap_resolution(2)]
+costume "backdrop" = "assets/backdrop.png";
+}
