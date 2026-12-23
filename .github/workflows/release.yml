@@ -68,7 +68,9 @@ jobs:
             platform: linux-x86_64
             suffix: ""
             rustflags: -C target-feature=+crt-static
-          - os: macos-latest
+          # Cross-compile the ARM64 macOS binary on the Intel runner: the free
+          # ARM64 runner pool can leave jobs queued past the acquisition limit.
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             platform: macos-aarch64
             suffix: ""
@@ -78,6 +80,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - name: Add the macOS ARM target
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
 
